@@ -1606,9 +1606,9 @@
     {
       "datasource": {
         "type": "yesoreyeram-infinity-datasource",
-        "uid": "twelvedata"
+        "uid": "fred"
       },
-      "description": "WTI Crude Oil spot price (West Texas Intermediate) in USD per barrel",
+      "description": "WTI Crude Oil spot price (FRED DCOILWTICO, daily, USD per barrel)",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -1690,12 +1690,12 @@
           "alias": "",
           "columns": [
             {
-              "selector": "datetime",
+              "selector": "date",
               "text": "Time",
               "type": "timestamp"
             },
             {
-              "selector": "close",
+              "selector": "value",
               "text": "WTI",
               "type": "number"
             }
@@ -1704,7 +1704,7 @@
           "dataOverrides": [],
           "datasource": {
             "type": "yesoreyeram-infinity-datasource",
-            "uid": "twelvedata"
+            "uid": "fred"
           },
           "expression": "",
           "filterExpression": "",
@@ -1718,20 +1718,20 @@
           "parser": "backend",
           "queryType": "json",
           "refId": "A",
-          "root_selector": "values",
+          "root_selector": "observations",
           "seriesCount": 1,
           "source": "url",
           "summarizeAlias": "",
           "summarizeBy": "",
           "summarizeExpression": "",
           "type": "json",
-          "url": "http://api-proxy:8080/twelvedata/time_series?symbol=WTI/USD&interval=1day&start_date=${__from:date:YYYY-MM-DD}&end_date=${__to:date:YYYY-MM-DD}&outputsize=5000",
+          "url": "http://api-proxy:8080/fred/fred/series/observations?series_id=DCOILWTICO&file_type=json&observation_start=${__from:date:YYYY-MM-DD}&observation_end=${__to:date:YYYY-MM-DD}&sort_order=asc",
           "url_options": {
             "method": "GET"
           }
         }
       ],
-      "title": "WTI Crude Oil (WTI/USD)",
+      "title": "WTI Crude Oil (DCOILWTICO)",
       "type": "timeseries"
     },
     {
