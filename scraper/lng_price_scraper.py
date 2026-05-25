@@ -80,6 +80,15 @@ CHART_DATA_RE = re.compile(
     r'=(\{"7D":\[.*?\],"30D":\[.*?\],"90D":\[.*?\],"1Y":\[.*?\]\})'
 )
 
+# Regex to extract the hardcoded "today" settlement prices from the JS bundle.
+# The chart arrays lag this snapshot by weeks (upstream build cadence),
+# so we also pull the snapshot to get a fresh same-day datapoint.
+# Example match in bundle:
+#   key:"jkm",label:"JKM",price:"$17.02",change:"+0.21%",...
+SNAPSHOT_PRICE_RE = re.compile(
+    r'key:"(jkm|ttf)"[^}]*?price:"\$([0-9]+(?:\.[0-9]+)?)"'
+)
+
 # Month abbreviation → number
 MONTH_MAP = {
     "Jan": 1, "Feb": 2, "Mar": 3, "Apr": 4,
@@ -132,22 +141,20 @@ def fetch_bundle_url() -> Optional[str]:
     return bundle_url
 
 
-def fetch_chart_data(bundle_url: str) -> Optional[List[dict]]:
-    """
-    Download the JS bundle and extract the 7-day chart data array.
-
-    Returns a list of dicts like:
-        [{"date": "Mar 20", "JKM": 22.35, "TTF": 18.85, "HH": 3.11}, ...]
-    """
+def fetch_bundle_text(bundle_url: str) -> Optional[str]:
+    """Download the JS bundle and return its text, or None on failure."""
     resp = _get(bundle_url)
     if resp is None:
         return None
+    return resp.text
 
-    js_text = resp.text
+
+def extract_chart_entries(js_text: str) -> List[dict]:
+    """Extract the 7-day chart data array from the JS bundle text."""
     match = CHART_DATA_RE.search(js_text)
     if not match:
         logger.error("Could not locate chart data object in JS bundle")
-        return None
+        return []
 
     raw = match.group(1)
     # JS object keys are unquoted identifiers – add quotes to make valid JSON
@@ -157,11 +164,30 @@ def fetch_chart_data(bundle_url: str) -> Optional[List[dict]]:
         data = json.loads(json_str)
     except json.JSONDecodeError as exc:
         logger.error("Failed to parse chart data JSON: %s", exc)
-        return None
+        return []
 
     entries = data.get("7D", [])
     logger.info("Parsed 7D chart data: %d entries", len(entries))
     return entries
+
+
+def extract_snapshot_prices(js_text: str) -> Dict[str, float]:
+    """
+    Extract the hardcoded "today" JKM/TTF settlement prices from the bundle.
+
+    Returns a dict like {"JKM": 17.02, "TTF": 15.22}. Missing keys are omitted.
+    """
+    result: Dict[str, float] = {}
+    for key, val in SNAPSHOT_PRICE_RE.findall(js_text):
+        try:
+            result[key.upper()] = float(val)
+        except ValueError:
+            logger.warning("Could not parse snapshot price for %s: %r", key, val)
+    if result:
+        logger.info("Parsed snapshot prices: %s", result)
+    else:
+        logger.warning("Could not locate snapshot prices in JS bundle")
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -289,27 +315,42 @@ def main():
         logger.error("Could not discover JS bundle URL")
         sys.exit(1)
 
-    # 2. Download and parse the 7-day chart data
-    entries = fetch_chart_data(bundle_url)
-    if not entries:
-        logger.error("No chart data extracted from bundle")
+    # 2. Download the JS bundle once
+    js_text = fetch_bundle_text(bundle_url)
+    if js_text is None:
+        logger.error("Could not download JS bundle")
         sys.exit(1)
 
-    # 3. Resolve short date labels to full timestamps
-    dated = resolve_dates(entries)
+    # 3. Parse the 7-day chart data array (historical context)
+    entries = extract_chart_entries(js_text)
+
+    dated = resolve_dates(entries) if entries else []
+    if dated:
+        logger.info("Resolved %d dated chart entries:", len(dated))
+        for ts, e in dated:
+            logger.info("  %s  JKM=%.2f  TTF=%.2f", ts.strftime("%Y-%m-%d"), e["JKM"], e["TTF"])
+    else:
+        logger.warning("No dated chart entries; relying on snapshot only")
+
+    # 4. Parse today's snapshot (more reliable than the chart array, which can
+    #    lag the upstream rebuild by weeks). Use today's UTC date at 12:00.
+    snapshot = extract_snapshot_prices(js_text)
+    if snapshot:
+        today_ts = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
+        dated.append((today_ts, snapshot))
+        logger.info("Added snapshot point %s  JKM=%s  TTF=%s",
+                    today_ts.strftime("%Y-%m-%d"),
+                    snapshot.get("JKM"), snapshot.get("TTF"))
+
     if not dated:
-        logger.error("Could not resolve any dates from chart data")
+        logger.error("No data extracted from chart entries or snapshot")
         sys.exit(1)
 
-    logger.info("Resolved %d dated entries:", len(dated))
-    for ts, e in dated:
-        logger.info("  %s  JKM=%.2f  TTF=%.2f", ts.strftime("%Y-%m-%d"), e["JKM"], e["TTF"])
-
-    # 4. Build InfluxDB points
+    # 5. Build InfluxDB points
     points = build_points(dated)
     logger.info("Built %d InfluxDB points (JKM + TTF)", len(points))
 
-    # 5. Push to InfluxDB
+    # 6. Push to InfluxDB
     if not push_to_influx(points):
         logger.error("Failed to push data to InfluxDB")
         sys.exit(1)
