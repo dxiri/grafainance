@@ -291,31 +291,39 @@ Phase 1 rather than adding Prometheus to the stack.
 
 ---
 
-## Phase 4 — LNG scraper resilience (1 day)
+## Phase 4 — LNG scraper resilience — ✅ RESOLVED (differently than planned)
 
-`lng_price_scraper.py` is the most fragile component: it regex-matches a hashed
-JS bundle at three separate points (`:74` bundle URL, `:79-81` chart object,
-`:88-90` price snapshot). Any upstream rebuild that changes formatting breaks it
-silently — today the scraper just exits 1 into a loop that ignores exit codes.
+This phase planned to harden the JS-bundle regex scraping. Events overtook it:
+on 2026-09-14 the Phase 1 alerts fired with `parse_error`, and investigation
+showed lngpriceindex.com had moved its prices from build-time literals to
+runtime Supabase queries. The values are **no longer in the bundle at all**, so
+no amount of regex hardening could have worked.
 
-Rather than reach for a headless browser immediately (heavy: +400MB image,
-new failure modes), do defence in depth first:
+The scraper now queries the site's public Supabase REST table
+(`lng_price_assessments`) directly, using the same publishable anon key the site
+ships to every visitor's browser. This is strictly better than the planned
+hardening: typed dated rows instead of bundler output, a few KB instead of
+1.2 MB, and no dependency on build formatting. It is the "official or more
+stable API if one appears" option the original plan preferred.
 
-1. **Per-stage failure telemetry** — distinct `status` values for
-   `bundle_url_not_found`, `chart_regex_miss`, `snapshot_regex_miss`, so the
-   Phase 1 alert tells you *which* regex died.
-2. **Alternate regexes** — try a list of patterns per stage, most-specific
-   first, so a whitespace or quoting change doesn't take the scraper down.
-3. **Failure artifact** — on a parse miss, log a 500-char window around the
-   nearest `"7D"` / `key:"jkm"` occurrence. That is usually enough to write the
-   new regex without reproducing locally.
-4. **Last-known-good guard** — reject a parsed price that moved >40% from the
-   previous stored value; write a `parse_suspect` heartbeat instead. Protects
-   against a regex that starts matching the wrong number.
+The planned defences that carried over in spirit:
 
-Only if this proves insufficient in practice, escalate to Playwright as a
-fallback path invoked when the regex path fails. Note that as an explicit
-follow-up rather than building it now.
+- **Plausibility guard** — prices outside 0.5–100 USD/MMBtu are rejected rather
+  than written, covering the "parsed the wrong number" failure mode.
+- **Required-benchmark check** — if rows return but JKM or TTF is absent, that
+  is a `parse_error`, not a quiet partial write.
+- **`unit` is deliberately ignored.** The column is unreliable free text: it has
+  been observed as `USD/MMBtu`, `MMBtu`, and once `EUR/MWh` on a row whose price
+  was plainly still USD/MMBtu (the genuine native quote lives in
+  `native_price`). Converting based on `unit` would have injected a ~3x spike.
+
+Dropped as no longer applicable: per-regex failure telemetry, alternate regex
+lists, bundle failure artifacts, and the Playwright escalation path.
+
+**Residual risk:** if the anon key is rotated the request returns 401, which
+surfaces as a `fetch_error` heartbeat and an alert. Both the key and the project
+URL are env-overridable (`LNG_SUPABASE_ANON_KEY`, `LNG_SUPABASE_URL`) so the fix
+is a config change, not a code change.
 
 ---
 
@@ -328,8 +336,8 @@ Capture real upstream payloads once into `tests/fixtures/` so tests run offline.
 | :--- | :--- |
 | `test_aeco.py` | `rows_to_points` — null `daily_price` skipped, out-of-range day skipped, 12:00 UTC pinning, Feb/leap-year `monthrange` boundary |
 | `test_aeco.py` | `determine_months` — January → prior year December rollover |
-| `test_lng.py` | `extract_chart_entries`, `extract_snapshot_prices` against a saved bundle fixture |
-| `test_lng.py` | `resolve_dates` — December labels parsed in January resolve to the prior year |
+| ✅ `test_scraper_common.py` | LNG Supabase parser — `unit` ignored, implausible prices rejected, HH/NBP skipped, missing benchmark raises, noon-UTC pinning |
+| ✅ `test_scraper_common.py` | retention handling — date-bounded FRED URL, out-of-retention observations dropped |
 | `test_fear_greed.py` | response parsing, timestamp truncation, malformed-timestamp fallback |
 | `test_proxy.py` | key injection, **client-supplied key stripped**, unknown route → 404, allow-list rejection, cache hit returns without upstream call |
 | `test_dashboards.py` | every dashboard JSON parses, `id` is null, `version` is 1, no string matching the API-key shape appears anywhere |
@@ -420,7 +428,7 @@ decision:
 | 1 — Observability & alerting ✅ | done | knowing anything is broken |
 | 2 — Shared lib + scheduler | ~1d remaining | (partly built with Phase 1) |
 | 3 — Proxy hardening | 2d | System Health dashboard |
-| 4 — LNG resilience | 1d | — |
+| 4 — LNG resilience ✅ | done | — |
 | 5 — Tests | 1–2d | CI gating in Phase 6 |
 | 6 — Ops & deploy | 2d | safe iteration |
 | 7 — Dashboard maintainability | 2–3d | — |

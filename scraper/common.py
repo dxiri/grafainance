@@ -30,7 +30,7 @@ import os
 import sys
 import time
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Callable, List, Optional
 
 import requests
@@ -46,6 +46,13 @@ INFLUX_BUCKET = os.environ.get("INFLUX_BUCKET", "market_sentiment")
 
 MAX_RETRIES = int(os.environ.get("SCRAPER_MAX_RETRIES", "3"))
 RETRY_BASE_DELAY = int(os.environ.get("SCRAPER_RETRY_BASE_DELAY", "5"))
+
+# InfluxDB rejects the ENTIRE write batch with a 422 if any point predates the
+# bucket's retention window, so scrapers must not build such points in the
+# first place. Must match DOCKER_INFLUXDB_INIT_RETENTION in docker-compose.yml.
+RETENTION_DAYS = int(os.environ.get("INFLUX_RETENTION_DAYS", "365"))
+# Margin so a long-running scrape cannot cross the boundary mid-flight.
+RETENTION_SAFETY_DAYS = 2
 
 HEARTBEAT_MEASUREMENT = "scraper_run"
 
@@ -85,6 +92,21 @@ class WriteError(ScrapeError):
 def get_logger(name: str) -> logging.Logger:
     logging.basicConfig(level=logging.INFO, format=LOG_FORMAT)
     return logging.getLogger(name)
+
+
+# --- Retention -------------------------------------------------------------
+
+
+def retention_cutoff() -> datetime:
+    """Oldest timestamp InfluxDB will accept, minus a safety margin.
+
+    Scrapers that can reach back in time must clamp their requests to this,
+    because InfluxDB rejects a whole batch when any single point is older than
+    the retention policy allows.
+    """
+    return datetime.now(timezone.utc) - timedelta(
+        days=RETENTION_DAYS - RETENTION_SAFETY_DAYS
+    )
 
 
 # --- HTTP ------------------------------------------------------------------

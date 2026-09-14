@@ -41,25 +41,29 @@ logger = common.get_logger("fred_series")
 
 PROXY_URL = os.environ.get("PROXY_URL", "http://api-proxy:8080").rstrip("/")
 
-# series_id -> number of most recent observations to pull.
-# The daily series get a year of history so the first run backfills the
-# dashboards; GDPNOW is revised a handful of times per quarter.
-SERIES = {
-    "VIXCLS": 365,
-    "T10Y2Y": 365,
-    "DGS10": 365,
-    "DGS2": 365,
-    "DGS30": 365,
-    "GDPNOW": 40,
-}
+SERIES = ("VIXCLS", "T10Y2Y", "DGS10", "DGS2", "DGS30", "GDPNOW")
 
 HEADERS = {"Accept": "application/json"}
 
+# Safety cap. The observation_start window bounds this to ~365 rows for a daily
+# series; the cap only guards against an unexpected upstream change.
+MAX_OBSERVATIONS = 1000
 
-def build_url(series_id: str, limit: int) -> str:
+
+def build_url(series_id: str) -> str:
+    """Build a FRED observations URL bounded by the InfluxDB retention window.
+
+    Bounding by DATE rather than by row count is essential. An earlier version
+    used `limit=365`, but FRED counts *observations*, and daily economic series
+    only publish on business days — so 365 observations reach back about 17
+    months. Everything past the 365-day retention boundary made InfluxDB reject
+    the entire batch with a 422, and the scraper wrote nothing at all.
+    """
+    start = common.retention_cutoff().date().isoformat()
     return (
         f"{PROXY_URL}/fred/fred/series/observations"
-        f"?series_id={series_id}&file_type=json&sort_order=desc&limit={limit}"
+        f"?series_id={series_id}&file_type=json&sort_order=asc"
+        f"&observation_start={start}&limit={MAX_OBSERVATIONS}"
     )
 
 
@@ -76,6 +80,8 @@ def parse_observations(payload: dict, series_id: str) -> List[Point]:
 
     points: List[Point] = []
     skipped = 0
+    too_old = 0
+    cutoff = common.retention_cutoff()
 
     for obs in payload["observations"]:
         raw_value = obs.get("value")
@@ -94,6 +100,13 @@ def parse_observations(payload: dict, series_id: str) -> List[Point]:
             continue
 
         ts = date.replace(hour=12, tzinfo=timezone.utc)
+
+        # Belt and braces alongside observation_start: one point past the
+        # retention boundary makes InfluxDB reject the whole batch.
+        if ts < cutoff:
+            too_old += 1
+            continue
+
         points.append(
             Point("fred_series").time(ts).tag("series_id", series_id).field("value", value)
         )
@@ -103,7 +116,12 @@ def parse_observations(payload: dict, series_id: str) -> List[Point]:
             f"{series_id}: no usable observations in {len(payload['observations'])} rows"
         )
 
-    logger.info("%s: %d points (%d skipped)", series_id, len(points), skipped)
+    if too_old:
+        logger.warning(
+            "%s: dropped %d observations older than the retention window", series_id, too_old
+        )
+
+    logger.info("%s: %d points (%d missing, %d too old)", series_id, len(points), skipped, too_old)
     return points
 
 
@@ -111,10 +129,10 @@ def scrape() -> int:
     all_points: List[Point] = []
     failures: List[common.ScrapeError] = []
 
-    for series_id, limit in SERIES.items():
+    for series_id in SERIES:
         try:
             response = common.http_get(
-                build_url(series_id, limit), headers=HEADERS, logger=logger
+                build_url(series_id), headers=HEADERS, logger=logger
             )
             all_points.extend(parse_observations(response.json(), series_id))
         except common.ScrapeError as exc:

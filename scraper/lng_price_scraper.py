@@ -2,40 +2,47 @@
 """
 Grafainance LNG Price Scraper (JKM + TTF)
 
-Fetches daily JKM (Asia) and TTF (Europe) natural gas benchmark prices
-from lngpriceindex.com and pushes them to InfluxDB.
+Fetches daily JKM (Asia) and TTF (Europe) natural gas benchmark prices and
+pushes them to InfluxDB.
 
-The source site is a static SPA that embeds daily benchmark data in its
-main JavaScript bundle.  We:
-  1. Download the homepage HTML.
-  2. Locate the hashed main JS bundle URL.
-  3. Download the bundle and parse the embedded 7-day chart data.
-  4. Write one InfluxDB point per benchmark per day.
+Data source
+-----------
+lngpriceindex.com is a static SPA backed by a public Supabase REST table,
+`lng_price_assessments`. We query that table directly with the same publishable
+anon key the site ships in its own JS bundle.
 
-Prices are stored in USD/MMBtu (JKM is native; TTF is the site's own
-USD/MMBtu equivalent of the €/MWh front-month).
+This replaced an earlier approach that regex-scraped prices out of the hashed
+JS bundle. In September 2026 the site moved its prices from build-time literals
+to runtime Supabase queries, so the values are no longer in the bundle at all
+and every regex missed. Querying the table is both the only thing that still
+works and far more stable: it returns typed, dated rows instead of whatever the
+bundler happened to emit, and it downloads a few KB instead of 1.2 MB.
+
+If the anon key is ever rotated the request fails with 401, which surfaces as a
+fetch_error heartbeat and an alert — a clean, debuggable failure.
+
+Prices are stored in USD/MMBtu.
 
 Measurements written
 --------------------
   jkm_price   field: price  (USD/MMBtu)
   ttf_price   field: price  (USD/MMBtu)
 
-Designed to run every 4 hours alongside the other scrapers.
-
 Usage:
     python lng_price_scraper.py
 
 Environment Variables:
-    INFLUX_URL      - InfluxDB URL (default: http://localhost:8086)
-    INFLUX_TOKEN    - InfluxDB authentication token
-    INFLUX_ORG      - InfluxDB organization (default: grafainance)
-    INFLUX_BUCKET   - InfluxDB bucket (default: market_sentiment)
+    LNG_SUPABASE_URL       - Supabase project URL (has a working default)
+    LNG_SUPABASE_ANON_KEY  - Publishable anon key (has a working default)
+    INFLUX_URL             - InfluxDB URL (default: http://localhost:8086)
+    INFLUX_TOKEN           - InfluxDB authentication token
+    INFLUX_ORG             - InfluxDB organization (default: grafainance)
+    INFLUX_BUCKET          - InfluxDB bucket (default: market_sentiment)
 """
 
-import re
-import json
+import os
 from datetime import datetime, timezone
-from typing import Dict, List, Tuple
+from typing import Dict, List
 
 from influxdb_client import Point
 
@@ -44,232 +51,152 @@ import common
 logger = common.get_logger("lng")
 
 # ---------------------------------------------------------------------------
-# Constants
+# Source configuration
 # ---------------------------------------------------------------------------
-SITE_URL = "https://lngpriceindex.com/"
+
+# This is the site's own publishable ("anon") key, extracted from its public JS
+# bundle. It grants read-only access to public tables and is served to every
+# visitor's browser, so it is not a secret. Overridable in case it is rotated.
+SUPABASE_URL = os.environ.get(
+    "LNG_SUPABASE_URL", "https://oycvombhvuvatzperjtm.supabase.co"
+).rstrip("/")
+SUPABASE_ANON_KEY = os.environ.get(
+    "LNG_SUPABASE_ANON_KEY",
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"
+    ".eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im95Y3ZvbWJodnV2YXR6cGVyanRtIiwicm9sZSI6ImFub24i"
+    "LCJpYXQiOjE3NjU3OTIxMDIsImV4cCI6MjA4MTM2ODEwMn0"
+    ".YCxQJdZEjhH-l_jWqOE0YYsYjaJm15ZVQ5wbI9XbjHs",
+)
+
+TABLE = "lng_price_assessments"
+
+# Upstream benchmark code -> InfluxDB measurement name. The table also carries
+# HH (Henry Hub, already sourced from FRED) and NBP (UK), which we do not store.
+BENCHMARKS = {"JKM": "jkm_price", "TTF": "ttf_price"}
+
+# Sanity band for a benchmark quote in USD/MMBtu. Historic JKM/TTF prints have
+# ranged roughly 2-70; anything outside this is a data error, not a market move.
+MIN_PLAUSIBLE_PRICE = 0.5
+MAX_PLAUSIBLE_PRICE = 100.0
+
+# Politeness / safety cap. At ~4 rows per publishing day this covers well over a
+# year, far more than the InfluxDB retention window keeps.
+MAX_ROWS = 2000
+
 HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-        "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-    ),
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "apikey": SUPABASE_ANON_KEY,
+    "Authorization": f"Bearer {SUPABASE_ANON_KEY}",
+    "Accept": "application/json",
 }
 
-# Regex to find the hashed main bundle in the HTML
-# e.g. src="/assets/index-CQA6stea.js"
-BUNDLE_RE = re.compile(r'src="(/assets/index-[A-Za-z0-9_-]+\.js)"')
-
-# Regex to extract the 7-day chart data object from the JS bundle.
-# The variable contains {"7D":[...],"30D":[...],...}
-# We look for the pattern: ={"7D":[ ... ]}; and extract the full object.
-CHART_DATA_RE = re.compile(
-    r'=(\{"7D":\[.*?\],"30D":\[.*?\],"90D":\[.*?\],"1Y":\[.*?\]\})'
-)
-
-# Regex to extract the hardcoded "today" settlement prices from the JS bundle.
-# The chart arrays lag this snapshot by weeks (upstream build cadence),
-# so we also pull the snapshot to get a fresh same-day datapoint.
-# Example match in bundle:
-#   key:"jkm",label:"JKM",price:"$17.02",change:"+0.21%",...
-SNAPSHOT_PRICE_RE = re.compile(
-    r'key:"(jkm|ttf)"[^}]*?price:"\$([0-9]+(?:\.[0-9]+)?)"'
-)
-
-# Month abbreviation → number
-MONTH_MAP = {
-    "Jan": 1, "Feb": 2, "Mar": 3, "Apr": 4,
-    "May": 5, "Jun": 6, "Jul": 7, "Aug": 8,
-    "Sep": 9, "Oct": 10, "Nov": 11, "Dec": 12,
-}
 
 # ---------------------------------------------------------------------------
-# Data fetching
+# Fetching
 # ---------------------------------------------------------------------------
 
-def fetch_bundle_url() -> str:
-    """Fetch the homepage and return the absolute URL of the main JS bundle.
-
-    Raises:
-        common.FetchError: homepage unreachable after retries.
-        common.ParseError: homepage loaded but the bundle script tag changed.
-    """
-    resp = common.http_get(SITE_URL, headers=HEADERS, logger=logger)
-    match = BUNDLE_RE.search(resp.text)
-    if not match:
-        raise common.ParseError("Could not find main JS bundle URL in homepage HTML")
-    bundle_url = f"https://lngpriceindex.com{match.group(1)}"
-    logger.info("Found JS bundle: %s", bundle_url)
-    return bundle_url
-
-
-def fetch_bundle_text(bundle_url: str) -> str:
-    """Download the JS bundle and return its text."""
-    return common.http_get(bundle_url, headers=HEADERS, logger=logger).text
+def build_url() -> str:
+    """Build the PostgREST query for published JKM/TTF rows within retention."""
+    cutoff = common.retention_cutoff().date().isoformat()
+    benchmarks = ",".join(BENCHMARKS)
+    return (
+        f"{SUPABASE_URL}/rest/v1/{TABLE}"
+        "?select=benchmark,assessment_date,price,unit,native_price,status"
+        "&status=eq.published"
+        f"&benchmark=in.({benchmarks})"
+        f"&assessment_date=gte.{cutoff}"
+        "&order=assessment_date.asc"
+        f"&limit={MAX_ROWS}"
+    )
 
 
-def extract_chart_entries(js_text: str) -> List[dict]:
-    """Extract the 7-day chart data array from the JS bundle text."""
-    match = CHART_DATA_RE.search(js_text)
-    if not match:
-        logger.error("Could not locate chart data object in JS bundle")
-        return []
-
-    raw = match.group(1)
-    # JS object keys are unquoted identifiers – add quotes to make valid JSON
-    json_str = re.sub(r"(?<=[{,])(\w+):", r'"\1":', raw)
-
+def fetch_assessments() -> List[dict]:
+    response = common.http_get(build_url(), headers=HEADERS, logger=logger)
     try:
-        data = json.loads(json_str)
-    except json.JSONDecodeError as exc:
-        logger.error("Failed to parse chart data JSON: %s", exc)
-        return []
+        rows = response.json()
+    except ValueError as exc:
+        raise common.ParseError(f"Supabase response was not JSON: {exc}") from exc
 
-    entries = data.get("7D", [])
-    logger.info("Parsed 7D chart data: %d entries", len(entries))
-    return entries
+    if not isinstance(rows, list):
+        raise common.ParseError(f"Expected a JSON array, got {type(rows).__name__}: {rows}")
 
-
-def extract_snapshot_prices(js_text: str) -> Dict[str, float]:
-    """
-    Extract the hardcoded "today" JKM/TTF settlement prices from the bundle.
-
-    Returns a dict like {"JKM": 17.02, "TTF": 15.22}. Missing keys are omitted.
-    """
-    result: Dict[str, float] = {}
-    for key, val in SNAPSHOT_PRICE_RE.findall(js_text):
-        try:
-            result[key.upper()] = float(val)
-        except ValueError:
-            logger.warning("Could not parse snapshot price for %s: %r", key, val)
-    if result:
-        logger.info("Parsed snapshot prices: %s", result)
-    else:
-        logger.warning("Could not locate snapshot prices in JS bundle")
-    return result
+    logger.info("Fetched %d published assessment rows", len(rows))
+    return rows
 
 
 # ---------------------------------------------------------------------------
-# Date resolution
+# Parsing
 # ---------------------------------------------------------------------------
 
-def resolve_dates(entries: List[dict]) -> List[Tuple[datetime, dict]]:
-    """
-    Convert short date labels ("Mar 20") into full UTC datetime objects.
+def build_points(rows: List[dict]) -> List[Point]:
+    """Convert assessment rows into InfluxDB points.
 
-    Uses today's date as the anchor: the most recent entry is assumed to be
-    today or very recent.  We walk backwards and handle month/year boundaries.
+    The `price` column is always USD/MMBtu. The `unit` column is unreliable
+    free text — it has been seen as "USD/MMBtu", "MMBtu", and even "EUR/MWh" on
+    a row whose price was plainly still USD/MMBtu (the genuine native quote
+    lives in `native_price`). So `unit` is deliberately ignored rather than
+    used to convert, which would silently corrupt the series. Implausible
+    values are rejected instead.
 
-    Returns list of (datetime_utc, entry) tuples.
-    """
-    today = datetime.now(timezone.utc).date()
-    result: List[Tuple[datetime, dict]] = []
-
-    for entry in reversed(entries):
-        label = entry.get("date", "")
-        parts = label.split()
-        if len(parts) != 2:
-            logger.warning("Skipping entry with unexpected date format: %s", label)
-            continue
-        month_abbr, day_str = parts
-        month = MONTH_MAP.get(month_abbr)
-        if month is None:
-            logger.warning("Unknown month abbreviation: %s", month_abbr)
-            continue
-        day = int(day_str)
-
-        # Determine year: if the month-day is in the future relative to
-        # today, it must belong to the previous year.
-        year = today.year
-        try:
-            candidate = datetime(year, month, day, 12, 0, 0, tzinfo=timezone.utc)
-        except ValueError:
-            logger.warning("Invalid date: %s %d %d", month_abbr, day, year)
-            continue
-        if candidate.date() > today:
-            year -= 1
-            candidate = datetime(year, month, day, 12, 0, 0, tzinfo=timezone.utc)
-
-        result.append((candidate, entry))
-
-    # Return in chronological order
-    result.reverse()
-    return result
-
-
-# ---------------------------------------------------------------------------
-# InfluxDB points
-# ---------------------------------------------------------------------------
-
-def build_points(dated_entries: List[Tuple[datetime, dict]]) -> List[Point]:
-    """
-    Build InfluxDB Point objects for JKM and TTF from the dated chart entries.
-
-    Timestamps are pinned to 12:00 UTC (same dedup strategy as AECO scraper).
+    Timestamps are pinned to 12:00 UTC on the assessment date so repeated
+    scrapes of the same day produce the same point (InfluxDB deduplicates on
+    measurement + tag set + timestamp).
     """
     points: List[Point] = []
+    rejected = 0
+    per_benchmark: Dict[str, int] = {code: 0 for code in BENCHMARKS}
 
-    for ts, entry in dated_entries:
-        jkm = entry.get("JKM")
-        ttf = entry.get("TTF")
+    for row in rows:
+        benchmark = row.get("benchmark")
+        measurement = BENCHMARKS.get(benchmark)
+        if measurement is None:
+            continue
 
-        if jkm is not None:
-            points.append(
-                Point("jkm_price")
-                .time(ts)
-                .field("price", float(jkm))
+        raw_price = row.get("price")
+        raw_date = row.get("assessment_date")
+
+        try:
+            price = float(raw_price)
+            date = datetime.strptime(raw_date, "%Y-%m-%d")
+        except (TypeError, ValueError):
+            logger.warning("Skipping malformed %s row: %r", benchmark, row)
+            rejected += 1
+            continue
+
+        if not MIN_PLAUSIBLE_PRICE <= price <= MAX_PLAUSIBLE_PRICE:
+            logger.warning(
+                "Rejecting implausible %s price %.4f on %s (unit=%r, native=%r)",
+                benchmark, price, raw_date, row.get("unit"), row.get("native_price"),
             )
+            rejected += 1
+            continue
 
-        if ttf is not None:
-            points.append(
-                Point("ttf_price")
-                .time(ts)
-                .field("price", float(ttf))
-            )
+        ts = date.replace(hour=12, tzinfo=timezone.utc)
+        points.append(Point(measurement).time(ts).field("price", price))
+        per_benchmark[benchmark] += 1
+
+    logger.info(
+        "Built points per benchmark: %s (rejected %d rows)",
+        ", ".join(f"{k}={v}" for k, v in per_benchmark.items()),
+        rejected,
+    )
+
+    missing = [code for code, count in per_benchmark.items() if count == 0]
+    if missing:
+        # The table exists and returned rows, but a benchmark we depend on is
+        # absent — a schema or coverage change worth a code-level look.
+        raise common.ParseError(
+            f"No usable rows for {', '.join(missing)} in {len(rows)} returned rows"
+        )
 
     return points
 
 
-# ---------------------------------------------------------------------------
-# Main
-# ---------------------------------------------------------------------------
-
 def scrape() -> int:
-    # 1. Discover the JS bundle URL and download it once
-    bundle_url = fetch_bundle_url()
-    js_text = fetch_bundle_text(bundle_url)
+    rows = fetch_assessments()
+    if not rows:
+        raise common.ParseError("Supabase returned no published assessments")
 
-    # 2. Parse the 7-day chart data array (historical context)
-    entries = extract_chart_entries(js_text)
-
-    dated = resolve_dates(entries) if entries else []
-    if dated:
-        logger.info("Resolved %d dated chart entries:", len(dated))
-        for ts, e in dated:
-            logger.info(
-                "  %s  JKM=%s  TTF=%s",
-                ts.strftime("%Y-%m-%d"),
-                e.get("JKM", "-"),
-                e.get("TTF", "-"),
-            )
-    else:
-        logger.warning("No dated chart entries; relying on snapshot only")
-
-    # 3. Parse today's snapshot (more reliable than the chart array, which can
-    #    lag the upstream rebuild by weeks). Use today's UTC date at 12:00.
-    snapshot = extract_snapshot_prices(js_text)
-    if snapshot:
-        today_ts = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
-        dated.append((today_ts, snapshot))
-        logger.info("Added snapshot point %s  JKM=%s  TTF=%s",
-                    today_ts.strftime("%Y-%m-%d"),
-                    snapshot.get("JKM"), snapshot.get("TTF"))
-
-    if not dated:
-        # Both regexes missed: the upstream bundle changed shape.
-        raise common.ParseError("No data extracted from chart entries or snapshot")
-
-    # 4. Build InfluxDB points and write them
-    points = build_points(dated)
+    points = build_points(rows)
     logger.info("Built %d InfluxDB points (JKM + TTF)", len(points))
     return common.write_points(points, logger=logger)
 
