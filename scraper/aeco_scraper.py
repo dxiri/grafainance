@@ -25,28 +25,17 @@ Environment Variables:
     INFLUX_BUCKET   - InfluxDB bucket (default: market_sentiment)
 """
 
-import os
-import sys
 import time
-import logging
-from datetime import datetime, timezone, timedelta
-from typing import List, Optional, Tuple
+from datetime import datetime, timezone
+from typing import List, Tuple
 from calendar import monthrange
 
 import requests
-from influxdb_client import InfluxDBClient, Point
-from influxdb_client.client.write_api import SYNCHRONOUS
+from influxdb_client import Point
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger('aeco_scraper')
+import common
 
-# Maximum retries with exponential backoff
-MAX_RETRIES = 3
-RETRY_BASE_DELAY = 5  # seconds
+logger = common.get_logger("aeco")
 
 # Gas Alberta API endpoints
 BASE_URL = "https://www.gasalberta.com/actions/charts/default"
@@ -59,14 +48,8 @@ HEADERS = {
     "Accept": "application/json",
 }
 
-# InfluxDB configuration from environment
-INFLUX_URL = os.environ.get("INFLUX_URL", "http://localhost:8086")
-INFLUX_TOKEN = os.environ.get("INFLUX_TOKEN", "")
-INFLUX_ORG = os.environ.get("INFLUX_ORG", "grafainance")
-INFLUX_BUCKET = os.environ.get("INFLUX_BUCKET", "market_sentiment")
 
-
-def fetch_month_data(chart_id: str) -> Optional[list]:
+def fetch_month_data(chart_id: str) -> list:
     """
     Fetch a month of AECO data from Gas Alberta's JSON API with retry logic.
 
@@ -74,11 +57,15 @@ def fetch_month_data(chart_id: str) -> Optional[list]:
         chart_id: Either 'aeco_ng_current' or 'aeco_ng_prior'.
 
     Returns:
-        List of [day, monthly_index, daily_price] arrays, or None on error.
+        List of [day, monthly_index, daily_price] arrays.
+
+    Raises:
+        common.FetchError: upstream unreachable after retries.
+        common.ParseError: response did not have the expected shape.
     """
     url = f"{BASE_URL}?id={chart_id}"
 
-    for attempt in range(1, MAX_RETRIES + 1):
+    for attempt in range(1, common.MAX_RETRIES + 1):
         try:
             response = requests.get(url, headers=HEADERS, timeout=15)
             response.raise_for_status()
@@ -88,20 +75,25 @@ def fetch_month_data(chart_id: str) -> Optional[list]:
             return data
 
         except requests.Timeout:
-            logger.warning(f"Request timed out for {chart_id} (attempt {attempt}/{MAX_RETRIES})")
+            logger.warning(
+                f"Request timed out for {chart_id} (attempt {attempt}/{common.MAX_RETRIES})"
+            )
         except requests.RequestException as e:
-            logger.warning(f"HTTP error for {chart_id} (attempt {attempt}/{MAX_RETRIES}): {e}")
+            logger.warning(
+                f"HTTP error for {chart_id} (attempt {attempt}/{common.MAX_RETRIES}): {e}"
+            )
         except (ValueError, KeyError) as e:
-            logger.error(f"Error parsing {chart_id} response: {e}")
-            return None  # Don't retry parse errors
+            # Don't retry parse errors — the payload shape changed.
+            raise common.ParseError(f"Error parsing {chart_id} response: {e}") from e
 
-        if attempt < MAX_RETRIES:
-            delay = RETRY_BASE_DELAY * (2 ** (attempt - 1))
+        if attempt < common.MAX_RETRIES:
+            delay = common.RETRY_BASE_DELAY * (2 ** (attempt - 1))
             logger.info(f"Retrying in {delay}s...")
             time.sleep(delay)
 
-    logger.error(f"Failed to fetch {chart_id} after {MAX_RETRIES} attempts")
-    return None
+    raise common.FetchError(
+        f"Failed to fetch {chart_id} after {common.MAX_RETRIES} attempts"
+    )
 
 
 def determine_months() -> Tuple[Tuple[int, int], Tuple[int, int]]:
@@ -174,49 +166,8 @@ def rows_to_points(
     return points
 
 
-def push_to_influx(points: List[Point]) -> bool:
-    """
-    Write AECO price points to InfluxDB.
-
-    Args:
-        points: List of InfluxDB Point objects.
-
-    Returns:
-        True on success, False on failure.
-    """
-    if not INFLUX_TOKEN:
-        logger.error("INFLUX_TOKEN environment variable not set")
-        return False
-
-    if not points:
-        logger.info("No points to write")
-        return True
-
-    try:
-        with InfluxDBClient(
-            url=INFLUX_URL,
-            token=INFLUX_TOKEN,
-            org=INFLUX_ORG,
-        ) as client:
-            health = client.health()
-            if health.status != "pass":
-                logger.error(f"InfluxDB health check failed: {health.message}")
-                return False
-
-            write_api = client.write_api(write_options=SYNCHRONOUS)
-            write_api.write(bucket=INFLUX_BUCKET, record=points)
-            logger.info(f"Successfully pushed {len(points)} AECO points to InfluxDB")
-            return True
-
-    except Exception as e:
-        logger.error(f"Error pushing to InfluxDB: {e}")
-        return False
-
-
-def main():
-    """Main entry point."""
-    logger.info("Starting AECO price scraper")
-
+def scrape() -> int:
+    """Fetch both months, convert to points, and write them."""
     (cur_year, cur_month), (prior_year, prior_month) = determine_months()
     logger.info(
         f"Current month: {cur_year}-{cur_month:02d}, "
@@ -224,38 +175,34 @@ def main():
     )
 
     all_points: List[Point] = []
+    failures: List[common.ScrapeError] = []
 
-    # Fetch current month
-    current_data = fetch_month_data(CURRENT_MONTH_ID)
-    if current_data is not None:
-        pts = rows_to_points(current_data, cur_year, cur_month)
-        logger.info(f"Current month: {len(pts)} data points")
-        all_points.extend(pts)
-    else:
-        logger.warning("Could not fetch current month data")
+    months = [
+        ("Current", CURRENT_MONTH_ID, cur_year, cur_month),
+        ("Prior", PRIOR_MONTH_ID, prior_year, prior_month),
+    ]
 
-    # Fetch prior month
-    prior_data = fetch_month_data(PRIOR_MONTH_ID)
-    if prior_data is not None:
-        pts = rows_to_points(prior_data, prior_year, prior_month)
-        logger.info(f"Prior month: {len(pts)} data points")
+    for label, chart_id, year, month in months:
+        try:
+            rows = fetch_month_data(chart_id)
+        except common.ScrapeError as exc:
+            # One month failing should not lose the other.
+            logger.warning(f"Could not fetch {label.lower()} month data: {exc}")
+            failures.append(exc)
+            continue
+
+        pts = rows_to_points(rows, year, month)
+        logger.info(f"{label} month: {len(pts)} data points")
         all_points.extend(pts)
-    else:
-        logger.warning("Could not fetch prior month data")
 
     if not all_points:
-        logger.error("No data points collected from either month")
-        sys.exit(1)
+        raise failures[0] if failures else common.ParseError(
+            "No data points collected from either month"
+        )
 
     logger.info(f"Total points to write: {len(all_points)}")
-
-    if not push_to_influx(all_points):
-        logger.error("Failed to push data to InfluxDB")
-        sys.exit(1)
-
-    logger.info("AECO scraper completed successfully")
-    sys.exit(0)
+    return common.write_points(all_points, logger=logger)
 
 
 if __name__ == "__main__":
-    main()
+    common.run("aeco", scrape)

@@ -52,7 +52,54 @@ un-ignore it (it would hold no secrets) or name the committed file
 
 ---
 
-## Phase 1 — Observability & alerting (2–3 days) — *highest impact*
+## Phase 1 — Observability & alerting — ✅ DONE
+
+Files: `scraper/common.py`, `scraper/fred_series_scraper.py`,
+`grafana/provisioning/alerting/{rules,contact-points,notification-policies}.yml`,
+`tests/test_alerting.py`, `tests/test_scraper_common.py`.
+
+**Deviations from the plan, and why:**
+
+- **Staleness was redesigned.** The original 12h/36h thresholds would have
+  false-fired every single weekend: AECO and the LNG benchmarks only publish on
+  business days, so a Friday close is already 72h old by Monday noon. The
+  shipped design separates *heartbeat age* (is the scraper running? weekend-safe
+  at 12h, since it runs every 4h regardless) from *observation age* (did the
+  source publish? 96h for business-day sources, which survives a long weekend).
+- **No FRED observation-staleness rule.** GDPNOW is revised only a few times a
+  quarter, so any observation-age threshold covering it would be useless. The
+  `fred_series` heartbeat covers whether the scraper works.
+- **`forex-crypto.json` gets no Data Freshness panel.** Every panel there reads
+  Twelve Data live, so there is no stored observation to measure age against.
+  It got the `noValue` graceful-degradation text only.
+- **Part of Phase 2's `common.py` came forward.** The heartbeat needs an
+  InfluxDB write path and the new FRED scraper needs retrying HTTP, so
+  `common.py` shipped with `write_points`, `http_get`, and `run`. What remains
+  for Phase 2 is migrating the three original scrapers' bespoke fetch functions
+  onto `http_get`, plus the scheduler swap.
+- **Two bugs fixed early** (listed under Phase 2, but their functions were being
+  rewritten anyway): the unguarded `e["JKM"]` KeyError in the LNG scraper and
+  the deprecated `datetime.utcnow()` in the Fear & Greed scraper.
+- **The bucket name is hardcoded in `rules.yml`.** Grafana does not interpolate
+  environment variables inside alert rule `data.model`, so `${INFLUX_BUCKET}`
+  would be passed to InfluxDB literally and every rule would silently never
+  fire. `tests/test_alerting.py` asserts the literal matches `.env.example`.
+- **Slack webhook defaults to a placeholder URL.** An empty `url` makes Grafana
+  reject the whole alerting provisioning file, which would leave the project
+  with no alerts at all. With the placeholder, rules evaluate and fire in the UI
+  and only the outbound notification fails.
+- **`scraper-cron` now waits on `api-proxy: service_healthy`**, not
+  `service_started`, so the FRED scraper's first call does not race the proxy
+  boot and raise a spurious `fetch_error` on every deploy.
+
+**Not yet verified — needs a real deploy.** Docker was not running locally, so
+the Flux queries in `rules.yml` have never been executed and Grafana has never
+parsed the alerting provisioning. The 10 structural tests in
+`tests/test_alerting.py` catch schema and wiring mistakes, but not a Flux syntax
+error. On first deploy, check `docker compose logs grafana | grep -i provision`
+and confirm nine rules appear under Alerting → Alert rules.
+
+### Original plan (for reference)
 
 ### 1.1 Scraper heartbeats
 
@@ -122,8 +169,11 @@ add one `stat` panel per dashboard titled "Data Freshness" showing age per
 source, plus per-panel `noValue: "No data — check scraper"` text so timeouts
 degrade gracefully instead of rendering blank (PRD line 67).
 
-**Deliverable check:** kill the scraper container, confirm within 12h you get a
-Slack/email alert and the freshness panel goes red.
+**Deliverable check (run this after the next deploy):** stop the scraper
+container with `docker compose stop scraper-cron`, wait for the heartbeat rule's
+12h window, and confirm the *Scraper heartbeat missing* alert fires and the Data
+Freshness panel goes red. For a faster check, temporarily lower the threshold in
+the `gf-scraper-heartbeat-missing` rule from 12 to 0.
 
 ---
 
@@ -367,8 +417,8 @@ decision:
 | Phase | Effort | Unblocks |
 | :--- | :--- | :--- |
 | 0 — Groundwork ✅ | done | everything |
-| 1 — Observability & alerting | 2–3d | knowing anything is broken |
-| 2 — Shared lib + scheduler | 2d | (built with Phase 1) |
+| 1 — Observability & alerting ✅ | done | knowing anything is broken |
+| 2 — Shared lib + scheduler | ~1d remaining | (partly built with Phase 1) |
 | 3 — Proxy hardening | 2d | System Health dashboard |
 | 4 — LNG resilience | 1d | — |
 | 5 — Tests | 1–2d | CI gating in Phase 6 |

@@ -168,6 +168,56 @@ Bond market analysis and recession indicators.
 | Global 10Y Benchmark (US, DE, JP) | FRED | Daily |
 | 10Y-2Y Spread (Recession Indicator) | FRED | Daily |
 
+## Alerting
+
+Alert rules, contact points, and the notification policy tree are provisioned
+from `grafana/provisioning/alerting/` and baked into the Grafana image. They
+appear in Grafana under **Alerting → Alert rules** in the *Grafainance Alerts*
+folder. Because they are file-provisioned they are read-only in the UI — edit
+the YAML and restart Grafana to change them.
+
+**Notifications are optional.** Rules always evaluate and fire visibly in the
+Grafana UI. To also get pushed notifications, set `SLACK_WEBHOOK_URL` in `.env`
+and restart. Without it, Grafana uses a placeholder URL so that provisioning
+still succeeds — an empty URL would make Grafana reject the entire alerting
+config and leave you with no alerts at all.
+
+### What is monitored
+
+| Rule | Fires when | Severity |
+|------|-----------|----------|
+| Scraper heartbeat missing | No `scraper_run` point from a source in 12h | critical |
+| Scraper is failing | Latest run for a source reported failure | critical |
+| Scraper parse error | An upstream response changed shape in the last 8h | critical |
+| Fear & Greed data is stale | No new CNN reading in 12h | critical |
+| AECO / JKM / TTF price is stale | No new observation in 96h | warning |
+| VIX above 30 | Latest VIXCLS close > 30 | warning |
+| Yield curve inverted | Latest 10Y-2Y spread < 0 | warning |
+
+Two different kinds of staleness are tracked deliberately. *Heartbeat* age
+answers "is the scraper still running", and is unaffected by weekends because
+the scraper runs every 4 hours regardless. *Observation* age answers "did the
+source publish anything new", so the gas benchmarks use a 96-hour threshold to
+survive a Friday-to-Tuesday gap without false alarms.
+
+Each scraper writes a `scraper_run` heartbeat on every run — success or
+failure — tagged with `source` and a `status` of `ok`, `fetch_error`,
+`parse_error`, or `write_error`. `parse_error` is called out separately
+because it means an upstream format changed and the scraper needs a code fix,
+which is a different response than a transient network failure.
+
+Every dashboard panel also shows explanatory text instead of a blank panel when
+a query returns nothing, and the Market Overview and Macro & Yields dashboards
+each carry a **Data Freshness** panel showing hours since the last stored
+observation per source.
+
+### Alert thresholds and the bucket name
+
+Grafana does not interpolate environment variables inside alert rule query
+models, so the InfluxDB bucket name is hardcoded in every Flux query in
+`rules.yml`. If you change `INFLUXDB_BUCKET`, change it there too —
+`tests/test_alerting.py` fails if the two drift apart.
+
 ## API Rate Limits
 
 The configuration is optimized for Twelve Data's free tier:

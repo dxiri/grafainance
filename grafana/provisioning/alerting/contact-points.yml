@@ -1,0 +1,41 @@
+# Grafainance Contact Points
+#
+# Unlike alert rule query models, contact point `settings` DO support
+# environment variable interpolation, so the webhook URL stays out of git.
+#
+# docker-compose.yml passes a placeholder URL when SLACK_WEBHOOK_URL is unset.
+# That is deliberate: an empty url makes Grafana reject the whole alerting
+# provisioning file, which would silently disable every rule. With the
+# placeholder, rules still evaluate and fire visibly in the Grafana UI at
+# Alerting > Alert rules — only the outbound notification fails (and says so
+# in the Grafana log). Set SLACK_WEBHOOK_URL in .env to actually get notified.
+
+apiVersion: 1
+
+contactPoints:
+  - orgId: 1
+    name: grafainance-alerts
+    receivers:
+      - uid: grafainance-slack
+        type: slack
+        disableResolveMessage: false
+        settings:
+          url: $SLACK_WEBHOOK_URL
+          title: '[{{ .Status | toUpper }}] Grafainance'
+          text: |-
+            {{ range .Alerts }}*{{ .Labels.alertname }}* ({{ .Labels.severity }}{{ if .Labels.source }} / {{ .Labels.source }}{{ end }})
+            {{ .Annotations.summary }}
+            {{ if .Annotations.runbook }}_{{ .Annotations.runbook }}_{{ end }}
+            {{ end }}
+
+  # To send email instead of (or as well as) Slack, configure SMTP on the
+  # Grafana container with the GF_SMTP_* variables and uncomment this block,
+  # then point the notification policy at `grafainance-email`.
+  #
+  # - orgId: 1
+  #   name: grafainance-email
+  #   receivers:
+  #     - uid: grafainance-email
+  #       type: email
+  #       settings:
+  #         addresses: $ALERT_EMAIL_ADDRESSES

@@ -1,0 +1,520 @@
+# Grafainance Alert Rules (PRD Phase 3)
+#
+# IMPORTANT: Grafana does NOT interpolate environment variables inside
+# `data.model`, so the bucket name below is literal. If you change
+# INFLUXDB_BUCKET in .env you must change it here too. tests/test_alerting.py
+# asserts the two stay in sync.
+#
+# Rules provisioned from a file cannot be edited in the Grafana UI — change
+# this file and restart Grafana.
+#
+# Two distinct kinds of staleness are checked, and the distinction matters:
+#   * heartbeat age  — is the scraper still running at all? Weekend-safe,
+#                      because the scraper runs every 4h regardless of whether
+#                      the market published anything.
+#   * observation age — did the upstream source publish new data? Thresholds
+#                      here must tolerate weekends and holidays.
+
+apiVersion: 1
+
+groups:
+  # =========================================================================
+  # Scraper health — derived from the `scraper_run` heartbeat written by
+  # scraper/common.py::run()
+  # =========================================================================
+  - orgId: 1
+    name: scraper-health
+    folder: Grafainance Alerts
+    interval: 5m
+    rules:
+      - uid: gf-scraper-heartbeat-missing
+        title: Scraper heartbeat missing
+        condition: C
+        for: 15m
+        labels:
+          severity: critical
+          component: scraper
+        annotations:
+          summary: A scraper has not reported a heartbeat in over 12 hours. The container, the scheduler, or InfluxDB may be down.
+          runbook: Run "make logs-scraper" and check the scraper-cron container is up.
+        noDataState: Alerting
+        execErrState: Alerting
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 2592000
+              to: 0
+            datasourceUid: influxdb
+            model:
+              refId: A
+              datasource:
+                type: influxdb
+                uid: influxdb
+              intervalMs: 60000
+              maxDataPoints: 43200
+              query: |
+                from(bucket: "market_sentiment")
+                  |> range(start: -30d)
+                  |> filter(fn: (r) => r["_measurement"] == "scraper_run" and r["_field"] == "success")
+                  |> group(columns: ["source"])
+                  |> last()
+                  |> map(fn: (r) => ({_time: r._time, source: r.source, _value: float(v: int(v: now()) - int(v: r._time)) / 3600000000000.0}))
+                  |> keep(columns: ["_time", "_value", "source"])
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [12]
+
+      - uid: gf-scraper-failing
+        title: Scraper is failing
+        condition: C
+        for: 10m
+        labels:
+          severity: critical
+          component: scraper
+        annotations:
+          summary: A scraper ran but reported a failure. Check which status tag it recorded.
+          runbook: Run "make logs-scraper". The status tag is one of fetch_error, parse_error, write_error.
+        noDataState: OK
+        execErrState: Alerting
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 43200
+              to: 0
+            datasourceUid: influxdb
+            model:
+              refId: A
+              datasource:
+                type: influxdb
+                uid: influxdb
+              intervalMs: 60000
+              maxDataPoints: 43200
+              query: |
+                from(bucket: "market_sentiment")
+                  |> range(start: -12h)
+                  |> filter(fn: (r) => r["_measurement"] == "scraper_run" and r["_field"] == "success")
+                  |> group(columns: ["source"])
+                  |> last()
+                  |> keep(columns: ["_time", "_value", "source"])
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: lt
+                    params: [1]
+
+      - uid: gf-scraper-parse-error
+        title: Scraper parse error
+        condition: C
+        for: 0s
+        labels:
+          severity: critical
+          component: scraper
+        annotations:
+          summary: A scraper could not parse an upstream response. The upstream format has probably changed and the scraper needs a code fix.
+          runbook: Most likely the LNG bundle regexes in scraper/lng_price_scraper.py. See Phase 4 of IMPLEMENTATION_PLAN.md.
+        noDataState: OK
+        execErrState: Alerting
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 28800
+              to: 0
+            datasourceUid: influxdb
+            model:
+              refId: A
+              datasource:
+                type: influxdb
+                uid: influxdb
+              intervalMs: 60000
+              maxDataPoints: 43200
+              query: |
+                from(bucket: "market_sentiment")
+                  |> range(start: -8h)
+                  |> filter(fn: (r) => r["_measurement"] == "scraper_run" and r["_field"] == "success" and r["status"] == "parse_error")
+                  |> group(columns: ["source"])
+                  |> count()
+                  |> map(fn: (r) => ({_time: now(), source: r.source, _value: float(v: r._value)}))
+                  |> keep(columns: ["_time", "_value", "source"])
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0]
+
+  # =========================================================================
+  # Data freshness — observation age, not scraper age.
+  #
+  # Fear & Greed updates continuously during market hours, so 12h is tight.
+  # The gas benchmarks publish on business days only, so their threshold has
+  # to survive a Friday-to-Tuesday gap (long weekend) without false firing.
+  # =========================================================================
+  - orgId: 1
+    name: data-freshness
+    folder: Grafainance Alerts
+    interval: 10m
+    rules:
+      - uid: gf-stale-fear-greed
+        title: Fear & Greed data is stale
+        condition: C
+        for: 30m
+        labels:
+          severity: critical
+          component: data
+          source: fear_greed
+        annotations:
+          summary: No new CNN Fear & Greed reading in over 12 hours.
+          runbook: The CNN endpoint may have changed. See scraper/fear_greed_scraper.py.
+        noDataState: Alerting
+        execErrState: Alerting
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 2592000
+              to: 0
+            datasourceUid: influxdb
+            model:
+              refId: A
+              datasource:
+                type: influxdb
+                uid: influxdb
+              intervalMs: 60000
+              maxDataPoints: 43200
+              query: |
+                from(bucket: "market_sentiment")
+                  |> range(start: -30d)
+                  |> filter(fn: (r) => r["_measurement"] == "fear_greed" and r["_field"] == "score")
+                  |> last()
+                  |> map(fn: (r) => ({_time: r._time, _value: float(v: int(v: now()) - int(v: r._time)) / 3600000000000.0}))
+                  |> keep(columns: ["_time", "_value"])
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [12]
+
+      - uid: gf-stale-aeco
+        title: AECO gas price is stale
+        condition: C
+        for: 1h
+        labels:
+          severity: warning
+          component: data
+          source: aeco
+        annotations:
+          summary: No new AECO daily price in over 96 hours. Business-day publishing means this tolerates a long weekend, so it should not fire spuriously.
+          runbook: Check the Gas Alberta JSON API in scraper/aeco_scraper.py.
+        noDataState: Alerting
+        execErrState: Alerting
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 2592000
+              to: 0
+            datasourceUid: influxdb
+            model:
+              refId: A
+              datasource:
+                type: influxdb
+                uid: influxdb
+              intervalMs: 60000
+              maxDataPoints: 43200
+              query: |
+                from(bucket: "market_sentiment")
+                  |> range(start: -30d)
+                  |> filter(fn: (r) => r["_measurement"] == "aeco_price" and r["_field"] == "daily_price")
+                  |> last()
+                  |> map(fn: (r) => ({_time: r._time, _value: float(v: int(v: now()) - int(v: r._time)) / 3600000000000.0}))
+                  |> keep(columns: ["_time", "_value"])
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [96]
+
+      - uid: gf-stale-jkm
+        title: JKM LNG price is stale
+        condition: C
+        for: 1h
+        labels:
+          severity: warning
+          component: data
+          source: lng
+        annotations:
+          summary: No new JKM benchmark price in over 96 hours.
+          runbook: The lngpriceindex.com JS bundle may have changed shape. See scraper/lng_price_scraper.py.
+        noDataState: Alerting
+        execErrState: Alerting
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 2592000
+              to: 0
+            datasourceUid: influxdb
+            model:
+              refId: A
+              datasource:
+                type: influxdb
+                uid: influxdb
+              intervalMs: 60000
+              maxDataPoints: 43200
+              query: |
+                from(bucket: "market_sentiment")
+                  |> range(start: -30d)
+                  |> filter(fn: (r) => r["_measurement"] == "jkm_price" and r["_field"] == "price")
+                  |> last()
+                  |> map(fn: (r) => ({_time: r._time, _value: float(v: int(v: now()) - int(v: r._time)) / 3600000000000.0}))
+                  |> keep(columns: ["_time", "_value"])
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [96]
+
+      - uid: gf-stale-ttf
+        title: TTF LNG price is stale
+        condition: C
+        for: 1h
+        labels:
+          severity: warning
+          component: data
+          source: lng
+        annotations:
+          summary: No new TTF benchmark price in over 96 hours.
+          runbook: The lngpriceindex.com JS bundle may have changed shape. See scraper/lng_price_scraper.py.
+        noDataState: Alerting
+        execErrState: Alerting
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 2592000
+              to: 0
+            datasourceUid: influxdb
+            model:
+              refId: A
+              datasource:
+                type: influxdb
+                uid: influxdb
+              intervalMs: 60000
+              maxDataPoints: 43200
+              query: |
+                from(bucket: "market_sentiment")
+                  |> range(start: -30d)
+                  |> filter(fn: (r) => r["_measurement"] == "ttf_price" and r["_field"] == "price")
+                  |> last()
+                  |> map(fn: (r) => ({_time: r._time, _value: float(v: int(v: now()) - int(v: r._time)) / 3600000000000.0}))
+                  |> keep(columns: ["_time", "_value"])
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [96]
+
+  # =========================================================================
+  # Market conditions — reads the FRED series mirrored into InfluxDB by
+  # scraper/fred_series_scraper.py rather than querying FRED live, so rule
+  # evaluation costs no API quota and a proxy hiccup cannot cause a false alert.
+  # =========================================================================
+  - orgId: 1
+    name: market-conditions
+    folder: Grafainance Alerts
+    interval: 5m
+    rules:
+      - uid: gf-vix-elevated
+        title: VIX above 30
+        condition: C
+        for: 15m
+        labels:
+          severity: warning
+          component: market
+        annotations:
+          summary: CBOE volatility index closed above 30, indicating a risk-off regime.
+        noDataState: OK
+        execErrState: OK
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 604800
+              to: 0
+            datasourceUid: influxdb
+            model:
+              refId: A
+              datasource:
+                type: influxdb
+                uid: influxdb
+              intervalMs: 60000
+              maxDataPoints: 43200
+              query: |
+                from(bucket: "market_sentiment")
+                  |> range(start: -7d)
+                  |> filter(fn: (r) => r["_measurement"] == "fred_series" and r["series_id"] == "VIXCLS" and r["_field"] == "value")
+                  |> last()
+                  |> keep(columns: ["_time", "_value"])
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [30]
+
+      - uid: gf-yield-curve-inverted
+        title: Yield curve inverted (10Y-2Y below zero)
+        condition: C
+        for: 1h
+        labels:
+          severity: warning
+          component: market
+        annotations:
+          summary: The 10Y-2Y Treasury spread is negative. Historically a recession leading indicator.
+        noDataState: OK
+        execErrState: OK
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 604800
+              to: 0
+            datasourceUid: influxdb
+            model:
+              refId: A
+              datasource:
+                type: influxdb
+                uid: influxdb
+              intervalMs: 60000
+              maxDataPoints: 43200
+              query: |
+                from(bucket: "market_sentiment")
+                  |> range(start: -7d)
+                  |> filter(fn: (r) => r["_measurement"] == "fred_series" and r["series_id"] == "T10Y2Y" and r["_field"] == "value")
+                  |> last()
+                  |> keep(columns: ["_time", "_value"])
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: lt
+                    params: [0]

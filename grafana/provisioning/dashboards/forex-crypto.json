@@ -83,7 +83,8 @@
               }
             ]
           },
-          "unit": "none"
+          "unit": "none",
+          "noValue": "No data \u2014 upstream API unavailable"
         },
         "overrides": []
       },
@@ -209,7 +210,8 @@
               }
             ]
           },
-          "unit": "none"
+          "unit": "none",
+          "noValue": "No data \u2014 upstream API unavailable"
         },
         "overrides": []
       },
@@ -335,7 +337,8 @@
               }
             ]
           },
-          "unit": "none"
+          "unit": "none",
+          "noValue": "No data \u2014 upstream API unavailable"
         },
         "overrides": []
       },
@@ -461,7 +464,8 @@
               }
             ]
           },
-          "unit": "none"
+          "unit": "none",
+          "noValue": "No data \u2014 upstream API unavailable"
         },
         "overrides": []
       },
@@ -587,7 +591,8 @@
               }
             ]
           },
-          "unit": "none"
+          "unit": "none",
+          "noValue": "No data \u2014 upstream API unavailable"
         },
         "overrides": []
       },
@@ -726,7 +731,8 @@
               }
             ]
           },
-          "unit": "currencyUSD"
+          "unit": "currencyUSD",
+          "noValue": "No data \u2014 upstream API unavailable"
         },
         "overrides": []
       },
@@ -852,7 +858,8 @@
               }
             ]
           },
-          "unit": "currencyUSD"
+          "unit": "currencyUSD",
+          "noValue": "No data \u2014 upstream API unavailable"
         },
         "overrides": []
       },
@@ -978,7 +985,8 @@
               }
             ]
           },
-          "unit": "currencyUSD"
+          "unit": "currencyUSD",
+          "noValue": "No data \u2014 upstream API unavailable"
         },
         "overrides": []
       },

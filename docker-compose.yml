@@ -54,6 +54,12 @@ services:
       - GF_SNAPSHOTS_EXTERNAL_ENABLED=false
       - GF_SECURITY_SECRET_KEY=${GF_SECRET_KEY:-please_change_this_secret_key}
       
+      # Alerting (see grafana/provisioning/alerting/)
+      # The placeholder keeps alert provisioning valid when no webhook is set:
+      # rules still fire and are visible in the Grafana UI, only the outbound
+      # notification fails. Set SLACK_WEBHOOK_URL in .env to be notified.
+      - SLACK_WEBHOOK_URL=${SLACK_WEBHOOK_URL:-https://hooks.slack.com/services/UNCONFIGURED}
+
       # Logging
       - GF_LOG_LEVEL=info
     volumes:
@@ -147,6 +153,8 @@ services:
           python aeco_scraper.py
           echo "[$(date)] Running LNG price scraper (JKM + TTF)..."
           python lng_price_scraper.py
+          echo "[$(date)] Running FRED series scraper..."
+          python fred_series_scraper.py
           echo "[$(date)] All scrapers complete. Sleeping for 4 hours..."
           sleep 14400
         done
@@ -155,8 +163,15 @@ services:
       - INFLUX_TOKEN=${INFLUXDB_TOKEN:?INFLUXDB_TOKEN is required}
       - INFLUX_ORG=${INFLUXDB_ORG:-grafainance}
       - INFLUX_BUCKET=${INFLUXDB_BUCKET:-market_sentiment}
+      # FRED series are pulled through the proxy so the API key stays server-side
+      - PROXY_URL=http://api-proxy:8080
     depends_on:
       influxdb:
+        condition: service_healthy
+      # service_healthy, not service_started: the FRED scraper calls the proxy
+      # on the very first loop iteration, and a proxy that has not finished
+      # booting would produce a spurious fetch_error alert on every deploy.
+      api-proxy:
         condition: service_healthy
     networks:
       - grafainance

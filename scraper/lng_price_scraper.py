@@ -32,34 +32,20 @@ Environment Variables:
     INFLUX_BUCKET   - InfluxDB bucket (default: market_sentiment)
 """
 
-import os
 import re
-import sys
-import time
 import json
-import logging
-from datetime import datetime, timezone, timedelta
-from typing import Dict, List, Optional, Tuple
+from datetime import datetime, timezone
+from typing import Dict, List, Tuple
 
-import requests
-from influxdb_client import InfluxDBClient, Point
-from influxdb_client.client.write_api import SYNCHRONOUS
+from influxdb_client import Point
 
-# ---------------------------------------------------------------------------
-# Logging
-# ---------------------------------------------------------------------------
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-)
-logger = logging.getLogger("lng_price_scraper")
+import common
+
+logger = common.get_logger("lng")
 
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
-MAX_RETRIES = 3
-RETRY_BASE_DELAY = 5  # seconds
-
 SITE_URL = "https://lngpriceindex.com/"
 HEADERS = {
     "User-Agent": (
@@ -96,57 +82,29 @@ MONTH_MAP = {
     "Sep": 9, "Oct": 10, "Nov": 11, "Dec": 12,
 }
 
-# InfluxDB configuration
-INFLUX_URL = os.environ.get("INFLUX_URL", "http://localhost:8086")
-INFLUX_TOKEN = os.environ.get("INFLUX_TOKEN", "")
-INFLUX_ORG = os.environ.get("INFLUX_ORG", "grafainance")
-INFLUX_BUCKET = os.environ.get("INFLUX_BUCKET", "market_sentiment")
-
-
 # ---------------------------------------------------------------------------
 # Data fetching
 # ---------------------------------------------------------------------------
 
-def _get(url: str, **kwargs) -> Optional[requests.Response]:
-    """GET with retries and exponential backoff."""
-    for attempt in range(1, MAX_RETRIES + 1):
-        try:
-            resp = requests.get(url, headers=HEADERS, timeout=20, **kwargs)
-            resp.raise_for_status()
-            return resp
-        except requests.Timeout:
-            logger.warning("Timeout for %s (attempt %d/%d)", url, attempt, MAX_RETRIES)
-        except requests.RequestException as exc:
-            logger.warning("HTTP error for %s (attempt %d/%d): %s", url, attempt, MAX_RETRIES, exc)
-        if attempt < MAX_RETRIES:
-            delay = RETRY_BASE_DELAY * (2 ** (attempt - 1))
-            logger.info("Retrying in %ds...", delay)
-            time.sleep(delay)
-    logger.error("Failed to fetch %s after %d attempts", url, MAX_RETRIES)
-    return None
+def fetch_bundle_url() -> str:
+    """Fetch the homepage and return the absolute URL of the main JS bundle.
 
-
-def fetch_bundle_url() -> Optional[str]:
-    """Fetch the homepage and return the absolute URL of the main JS bundle."""
-    resp = _get(SITE_URL)
-    if resp is None:
-        return None
+    Raises:
+        common.FetchError: homepage unreachable after retries.
+        common.ParseError: homepage loaded but the bundle script tag changed.
+    """
+    resp = common.http_get(SITE_URL, headers=HEADERS, logger=logger)
     match = BUNDLE_RE.search(resp.text)
     if not match:
-        logger.error("Could not find main JS bundle URL in homepage HTML")
-        return None
-    bundle_path = match.group(1)
-    bundle_url = f"https://lngpriceindex.com{bundle_path}"
+        raise common.ParseError("Could not find main JS bundle URL in homepage HTML")
+    bundle_url = f"https://lngpriceindex.com{match.group(1)}"
     logger.info("Found JS bundle: %s", bundle_url)
     return bundle_url
 
 
-def fetch_bundle_text(bundle_url: str) -> Optional[str]:
-    """Download the JS bundle and return its text, or None on failure."""
-    resp = _get(bundle_url)
-    if resp is None:
-        return None
-    return resp.text
+def fetch_bundle_text(bundle_url: str) -> str:
+    """Download the JS bundle and return its text."""
+    return common.http_get(bundle_url, headers=HEADERS, logger=logger).text
 
 
 def extract_chart_entries(js_text: str) -> List[dict]:
@@ -271,68 +229,32 @@ def build_points(dated_entries: List[Tuple[datetime, dict]]) -> List[Point]:
     return points
 
 
-def push_to_influx(points: List[Point]) -> bool:
-    """Write points to InfluxDB."""
-    if not INFLUX_TOKEN:
-        logger.error("INFLUX_TOKEN environment variable not set")
-        return False
-
-    if not points:
-        logger.info("No points to write")
-        return True
-
-    try:
-        with InfluxDBClient(
-            url=INFLUX_URL,
-            token=INFLUX_TOKEN,
-            org=INFLUX_ORG,
-        ) as client:
-            health = client.health()
-            if health.status != "pass":
-                logger.error("InfluxDB health check failed: %s", health.message)
-                return False
-
-            write_api = client.write_api(write_options=SYNCHRONOUS)
-            write_api.write(bucket=INFLUX_BUCKET, record=points)
-            logger.info("Successfully pushed %d LNG price points to InfluxDB", len(points))
-            return True
-
-    except Exception as exc:
-        logger.error("Error pushing to InfluxDB: %s", exc)
-        return False
-
-
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
-def main():
-    logger.info("Starting LNG price scraper (JKM + TTF)")
-
-    # 1. Discover the JS bundle URL
+def scrape() -> int:
+    # 1. Discover the JS bundle URL and download it once
     bundle_url = fetch_bundle_url()
-    if bundle_url is None:
-        logger.error("Could not discover JS bundle URL")
-        sys.exit(1)
-
-    # 2. Download the JS bundle once
     js_text = fetch_bundle_text(bundle_url)
-    if js_text is None:
-        logger.error("Could not download JS bundle")
-        sys.exit(1)
 
-    # 3. Parse the 7-day chart data array (historical context)
+    # 2. Parse the 7-day chart data array (historical context)
     entries = extract_chart_entries(js_text)
 
     dated = resolve_dates(entries) if entries else []
     if dated:
         logger.info("Resolved %d dated chart entries:", len(dated))
         for ts, e in dated:
-            logger.info("  %s  JKM=%.2f  TTF=%.2f", ts.strftime("%Y-%m-%d"), e["JKM"], e["TTF"])
+            logger.info(
+                "  %s  JKM=%s  TTF=%s",
+                ts.strftime("%Y-%m-%d"),
+                e.get("JKM", "-"),
+                e.get("TTF", "-"),
+            )
     else:
         logger.warning("No dated chart entries; relying on snapshot only")
 
-    # 4. Parse today's snapshot (more reliable than the chart array, which can
+    # 3. Parse today's snapshot (more reliable than the chart array, which can
     #    lag the upstream rebuild by weeks). Use today's UTC date at 12:00.
     snapshot = extract_snapshot_prices(js_text)
     if snapshot:
@@ -343,21 +265,14 @@ def main():
                     snapshot.get("JKM"), snapshot.get("TTF"))
 
     if not dated:
-        logger.error("No data extracted from chart entries or snapshot")
-        sys.exit(1)
+        # Both regexes missed: the upstream bundle changed shape.
+        raise common.ParseError("No data extracted from chart entries or snapshot")
 
-    # 5. Build InfluxDB points
+    # 4. Build InfluxDB points and write them
     points = build_points(dated)
     logger.info("Built %d InfluxDB points (JKM + TTF)", len(points))
-
-    # 6. Push to InfluxDB
-    if not push_to_influx(points):
-        logger.error("Failed to push data to InfluxDB")
-        sys.exit(1)
-
-    logger.info("LNG price scraper completed successfully")
-    sys.exit(0)
+    return common.write_points(points, logger=logger)
 
 
 if __name__ == "__main__":
-    main()
+    common.run("lng", scrape)

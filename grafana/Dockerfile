@@ -5,6 +5,7 @@ USER root
 # Copy provisioning files into the image
 COPY provisioning/datasources /etc/grafana/provisioning/datasources
 COPY provisioning/dashboards /etc/grafana/provisioning/dashboards
+COPY provisioning/alerting /etc/grafana/provisioning/alerting
 
 # Copy initialization script
 COPY init-dashboards.sh /init-dashboards.sh

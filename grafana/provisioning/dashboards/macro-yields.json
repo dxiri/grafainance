@@ -113,7 +113,8 @@
               }
             ]
           },
-          "unit": "percent"
+          "unit": "percent",
+          "noValue": "No data \u2014 upstream API unavailable"
         },
         "overrides": [
           {
@@ -347,7 +348,8 @@
               }
             ]
           },
-          "unit": "percent"
+          "unit": "percent",
+          "noValue": "No data \u2014 upstream API unavailable"
         },
         "overrides": []
       },
@@ -439,7 +441,8 @@
               }
             ]
           },
-          "unit": "percent"
+          "unit": "percent",
+          "noValue": "No data \u2014 upstream API unavailable"
         },
         "overrides": []
       },
@@ -531,7 +534,8 @@
               }
             ]
           },
-          "unit": "percent"
+          "unit": "percent",
+          "noValue": "No data \u2014 upstream API unavailable"
         },
         "overrides": []
       },
@@ -672,7 +676,8 @@
               }
             ]
           },
-          "unit": "percent"
+          "unit": "percent",
+          "noValue": "No data \u2014 upstream API unavailable"
         },
         "overrides": [
           {
@@ -803,7 +808,8 @@
               }
             ]
           },
-          "unit": "percent"
+          "unit": "percent",
+          "noValue": "No data \u2014 upstream API unavailable"
         },
         "overrides": []
       },
@@ -941,7 +947,8 @@
               }
             ]
           },
-          "unit": "percent"
+          "unit": "percent",
+          "noValue": "No data \u2014 upstream API unavailable"
         },
         "overrides": [
           {
@@ -1270,7 +1277,8 @@
               }
             ]
           },
-          "unit": "percent"
+          "unit": "percent",
+          "noValue": "No data \u2014 upstream API unavailable"
         },
         "overrides": []
       },
@@ -1395,7 +1403,8 @@
               }
             ]
           },
-          "unit": "percent"
+          "unit": "percent",
+          "noValue": "No data \u2014 upstream API unavailable"
         },
         "overrides": []
       },
@@ -1492,7 +1501,8 @@
               }
             ]
           },
-          "unit": "percent"
+          "unit": "percent",
+          "noValue": "No data \u2014 upstream API unavailable"
         },
         "overrides": []
       },
@@ -1584,6 +1594,77 @@
       "pluginVersion": "10.4.8",
       "title": "Understanding the Yield Curve",
       "type": "text"
+    },
+    {
+      "datasource": {
+        "type": "influxdb",
+        "uid": "influxdb"
+      },
+      "description": "Hours since the last stored observation for each source. Green under 12h, amber under 96h, red beyond. Per-source alert thresholds are defined in grafana/provisioning/alerting/rules.yml \u2014 business-day sources such as AECO and the LNG benchmarks legitimately sit in the amber band over a weekend.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 1,
+          "mappings": [],
+          "noValue": "Never \u2014 no data has ever been written",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": 0
+              },
+              {
+                "color": "#ffc107",
+                "value": 12
+              },
+              {
+                "color": "#d32f2f",
+                "value": 96
+              }
+            ]
+          },
+          "unit": "h"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 24,
+        "x": 0,
+        "y": 40
+      },
+      "id": 104,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value_and_name",
+        "wideLayout": true
+      },
+      "pluginVersion": "12.3.3",
+      "targets": [
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influxdb"
+          },
+          "query": "age = (sid, name) => from(bucket: \"market_sentiment\")\n  |> range(start: -30d)\n  |> filter(fn: (r) => r[\"_measurement\"] == \"fred_series\" and r[\"series_id\"] == sid and r[\"_field\"] == \"value\")\n  |> last()\n  |> map(fn: (r) => ({_time: r._time, source: name, _value: float(v: int(v: now()) - int(v: r._time)) / 3600000000000.0}))\n  |> keep(columns: [\"_time\", \"_value\", \"source\"])\n\nunion(tables: [\n  age(sid: \"VIXCLS\", name: \"VIX\"),\n  age(sid: \"T10Y2Y\", name: \"10Y-2Y Spread\"),\n  age(sid: \"DGS10\", name: \"US 10Y\"),\n  age(sid: \"GDPNOW\", name: \"GDPNow\"),\n])",
+          "refId": "A"
+        }
+      ],
+      "title": "Data Freshness",
+      "type": "stat"
     }
   ],
   "refresh": "1h",

@@ -99,7 +99,8 @@
               }
             ]
           },
-          "unit": "none"
+          "unit": "none",
+          "noValue": "No data \u2014 scraper may be down"
         },
         "overrides": []
       },
@@ -231,7 +232,8 @@
                 "value": 75
               }
             ]
-          }
+          },
+          "noValue": "No data \u2014 scraper may be down"
         },
         "overrides": []
       },
@@ -336,7 +338,8 @@
               }
             ]
           },
-          "unit": "none"
+          "unit": "none",
+          "noValue": "No data \u2014 upstream API unavailable"
         },
         "overrides": []
       },
@@ -443,7 +446,8 @@
               }
             ]
           },
-          "unit": "none"
+          "unit": "none",
+          "noValue": "No data \u2014 upstream API unavailable"
         },
         "overrides": []
       },
@@ -584,7 +588,8 @@
               }
             ]
           },
-          "unit": "currencyUSD"
+          "unit": "currencyUSD",
+          "noValue": "No data \u2014 upstream API unavailable"
         },
         "overrides": []
       },
@@ -715,7 +720,8 @@
               }
             ]
           },
-          "unit": "currencyUSD"
+          "unit": "currencyUSD",
+          "noValue": "No data \u2014 upstream API unavailable"
         },
         "overrides": []
       },
@@ -846,7 +852,8 @@
               }
             ]
           },
-          "unit": "currencyUSD"
+          "unit": "currencyUSD",
+          "noValue": "No data \u2014 upstream API unavailable"
         },
         "overrides": []
       },
@@ -977,7 +984,8 @@
               }
             ]
           },
-          "unit": "currencyUSD"
+          "unit": "currencyUSD",
+          "noValue": "No data \u2014 upstream API unavailable"
         },
         "overrides": []
       },
@@ -1121,7 +1129,8 @@
               }
             ]
           },
-          "unit": "currencyUSD"
+          "unit": "currencyUSD",
+          "noValue": "No data \u2014 upstream API unavailable"
         },
         "overrides": []
       },
@@ -1265,7 +1274,8 @@
               }
             ]
           },
-          "unit": "currencyUSD"
+          "unit": "currencyUSD",
+          "noValue": "No data \u2014 upstream API unavailable"
         },
         "overrides": []
       },
@@ -1396,7 +1406,8 @@
               }
             ]
           },
-          "unit": "currencyUSD"
+          "unit": "currencyUSD",
+          "noValue": "No data \u2014 upstream API unavailable"
         },
         "overrides": []
       },
@@ -1527,7 +1538,8 @@
               }
             ]
           },
-          "unit": "currencyUSD"
+          "unit": "currencyUSD",
+          "noValue": "No data \u2014 upstream API unavailable"
         },
         "overrides": []
       },
@@ -1658,7 +1670,8 @@
               }
             ]
           },
-          "unit": "currencyUSD"
+          "unit": "currencyUSD",
+          "noValue": "No data \u2014 upstream API unavailable"
         },
         "overrides": []
       },
@@ -1962,6 +1975,77 @@
       ],
       "title": "Natural Gas Prices \u2014 Henry Hub \u00b7 AECO \u00b7 Japan LNG \u00b7 TTF EU",
       "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "influxdb",
+        "uid": "influxdb"
+      },
+      "description": "Hours since the last stored observation for each source. Green under 12h, amber under 96h, red beyond. Per-source alert thresholds are defined in grafana/provisioning/alerting/rules.yml \u2014 business-day sources such as AECO and the LNG benchmarks legitimately sit in the amber band over a weekend.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 1,
+          "mappings": [],
+          "noValue": "Never \u2014 no data has ever been written",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": 0
+              },
+              {
+                "color": "#ffc107",
+                "value": 12
+              },
+              {
+                "color": "#d32f2f",
+                "value": 96
+              }
+            ]
+          },
+          "unit": "h"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 24,
+        "x": 0,
+        "y": 40
+      },
+      "id": 112,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value_and_name",
+        "wideLayout": true
+      },
+      "pluginVersion": "12.3.3",
+      "targets": [
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "influxdb"
+          },
+          "query": "age = (m, f, name) => from(bucket: \"market_sentiment\")\n  |> range(start: -30d)\n  |> filter(fn: (r) => r[\"_measurement\"] == m and r[\"_field\"] == f)\n  |> last()\n  |> map(fn: (r) => ({_time: r._time, source: name, _value: float(v: int(v: now()) - int(v: r._time)) / 3600000000000.0}))\n  |> keep(columns: [\"_time\", \"_value\", \"source\"])\n\nunion(tables: [\n  age(m: \"fear_greed\", f: \"score\", name: \"Fear & Greed\"),\n  age(m: \"aeco_price\", f: \"daily_price\", name: \"AECO\"),\n  age(m: \"jkm_price\", f: \"price\", name: \"JKM\"),\n  age(m: \"ttf_price\", f: \"price\", name: \"TTF\"),\n])",
+          "refId": "A"
+        }
+      ],
+      "title": "Data Freshness",
+      "type": "stat"
     }
   ],
   "preload": false,
