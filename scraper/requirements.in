@@ -1,0 +1,9 @@
+# Human-editable dependency list for the scraper container.
+#
+# Edit this file, then regenerate the pinned lock with:
+#     make lock
+#
+# Do not edit scraper/requirements.txt by hand.
+
+requests
+influxdb-client

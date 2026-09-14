@@ -1,0 +1,12 @@
+# Human-editable dependency list for local development and CI.
+#
+# Includes the scraper runtime deps so tests can import the scraper modules.
+# Edit this file, then regenerate the pinned lock with:
+#     make lock
+#
+# Do not edit requirements-dev.txt by hand.
+
+-r scraper/requirements.in
+
+pytest
+responses

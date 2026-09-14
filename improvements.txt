@@ -1,0 +1,75 @@
+Suggested improvements
+1. Reliability & Observability (highest impact)
+
+Replace the sleep-loop scheduler. Use a proper tool (supercronic, ofelia, or a tiny systemd timer inside the container) or an external orchestrator. The current loop has no jitter, no failure isolation, and makes restarts clumsy.
+Add alerting (PRD Phase 3). Create Grafana contact points + alert rules for:
+Stale Fear & Greed / AECO / LNG data (no new points for > 8–12 h).
+Scraper process exit / high error rate.
+VIX > threshold, 10Y-2Y inversion, etc.
+
+Expose health/metrics. Give each scraper a simple /health or push a “last_success” timestamp to InfluxDB. Add a small Prometheus exporter or just use Grafana’s built-in health checks more aggressively.
+Stale-data indicators on panels (already in the PRD acceptance criteria) are not fully realized.
+
+2. API Proxy hardening
+
+The current stdlib HTTPServer is single-threaded and has no concurrency, caching, or rate limiting. For production:
+Switch to FastAPI/uvicorn or even a lightweight nginx + lua/njs solution.
+Add short-lived response caching (especially for FRED daily series and Twelve Data candles) to protect the free-tier quota and improve dashboard load times.
+Log request counts per route and surface them in Grafana.
+Consider request validation / allow-listing of symbols and query parameters.
+
+
+3. Scraper robustness
+
+LNG scraper is the weakest link. It scrapes a hashed JS bundle with regexes. Any upstream build change will break it. Prefer:
+An official or more stable API if one appears.
+Or a headless browser / more defensive parsing with clear failure alerts.
+
+Deduplicate common code. All three scrapers share nearly identical InfluxDB write + retry logic. Extract a small shared module (scraper/common.py or a tiny package).
+Pin dependencies more tightly in requirements.txt (or use a lock file) and add basic unit tests for the parsing functions.
+Add a lightweight fallback path (e.g. yfinance for a subset of symbols) as described in the PRD.
+
+4. Code quality & maintainability
+
+No tests of any kind. Even a few pytest cases for the parsers and proxy key-injection would pay off.
+The three large dashboard JSON files are hard to review/diff. Consider:
+Grafana’s official provisioning + dashboard-as-code tools, or
+A small Python/Go generator that builds the JSON from a more readable config.
+
+README architecture diagram is slightly outdated (doesn’t fully reflect the proxy, LNG scraper, or current services).
+export_dashboard.py and mask_dashboard.py exist but are not mentioned in the main docs — either document them or fold them into a clearer “dev tooling” section.
+
+5. Operations & deployment
+
+The GitHub Actions deploy is a bare git pull && docker compose up -d --build. Improve it with:
+A simple smoke test / health-check step after deploy.
+Optional staging environment.
+Automatic image pruning is already present — good.
+
+Hard-coded domain (grafainance.appmatrix.cloud) in docker-compose.yml should be an environment variable.
+Add automated volume backups (InfluxDB + Grafana) on a schedule.
+Consider Compose profiles or a separate docker-compose.local.yml so local development doesn’t require the external reverse-proxy network.
+
+6. Feature / product gaps (from your own PRD)
+
+Alerting and “stale data” indicators are still missing.
+Fallback sources are only partially implemented.
+Mobile responsiveness and accessibility (color + non-color cues) could be audited.
+News sentiment panel mentioned in the roadmap is absent.
+Costa Rica focus (USD/CRC) is present but could be expanded if that remains a priority.
+
+7. Smaller polish items
+
+Make Infinity datasources non-editable in production provisioning.
+Add a Makefile or simple task runner for common operations (make up, make logs-scraper, make backup, etc.).
+Document the exact Grafana plugin version expectations more clearly.
+Consider adding a lightweight status page or a fourth “System Health” dashboard that shows last scrape times, API proxy latency, and InfluxDB write success rates.
+
+Priority order I would tackle
+
+Observability + alerting (stale data + scraper failures).
+Shared scraper library + better scheduler.
+Proxy caching / concurrency improvements.
+Defensive improvements to the LNG scraper.
+Tests + tighter dependency pinning.
+Dashboard maintainability and remaining PRD Phase 3/4 items.
