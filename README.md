@@ -317,11 +317,43 @@ After modifying dashboard JSON files:
 docker-compose restart grafana
 ```
 
-### Running Scraper Manually
+### Scraper scheduling
+
+Scrapers are scheduled by [supercronic](https://github.com/aptible/supercronic)
+inside the `scraper-cron` container, driven by `scraper/crontab`. All four run
+every 4 hours, staggered by minute so they do not contend for InfluxDB, the
+api-proxy, or the upstream APIs:
+
+| Minute | Scraper |
+|--------|---------|
+| :07 | Fear & Greed |
+| :13 | FRED series |
+| :23 | AECO |
+| :41 | LNG (JKM + TTF) |
+
+On container start, one pass of all four runs immediately so a deploy does not
+leave the dashboards stale until the next slot. Set `RUN_ON_START=false` in
+`.env` to skip it.
+
+The container exposes a healthcheck that fails if any scraper has not run in
+5 hours, so `docker compose ps` shows a stalled scheduler. Note it reports
+health only — Docker does not auto-restart on an unhealthy check.
+
+To change the schedule, edit `scraper/crontab` and run `make up`. The crontab
+is validated at image build time, so a syntax error fails the build rather than
+the deploy.
+
+### Running a scraper manually
 
 ```bash
-# Run one-off scraper execution
-docker-compose run --rm scraper
+# All four, now
+make scrape
+
+# Just one
+make scrape SCRAPER=aeco        # or fear_greed, lng_price, fred_series
+
+# Equivalent raw form
+docker exec grafainance-scraper-cron python aeco_scraper.py
 ```
 
 ### Stopping Services

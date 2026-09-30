@@ -177,7 +177,44 @@ the `gf-scraper-heartbeat-missing` rule from 12 to 0.
 
 ---
 
-## Phase 2 — Shared scraper library + real scheduler (2 days)
+## Phase 2 — Shared scraper library + real scheduler — 🟡 SCHEDULER DONE
+
+**2.2 (scheduler) is done.** The sleep-loop is gone, replaced by supercronic
+v0.2.49 driving `scraper/crontab`. Files: `scraper/{crontab,entrypoint.sh,
+healthcheck.py,Dockerfile}`, `docker-compose.yml`, `tests/test_scheduler.py`.
+
+Deviations from the sketch:
+
+- **The healthcheck reads local run markers, not the InfluxDB heartbeat.** A
+  healthcheck that queried InfluxDB would report the *scheduler* unhealthy
+  whenever the *database* was down — a different fault with a different fix,
+  and one the `scraper_run` alerts already cover. `common.run()` now touches
+  `/app/state/<source>.last` on every run, success or failure, and
+  `healthcheck.py` fails if any source has not run in 5h. Writing the marker on
+  failure too is deliberate: it answers "is the job still firing", which is not
+  the same question as "did it succeed".
+- **The crontab is validated at image build time** via `RUN supercronic -test`,
+  so a syntax error fails the build rather than the deploy.
+- **supercronic is pinned by SHA256**, computed from binaries whose upstream
+  SHA1 sums were verified first, with per-architecture checksums for amd64 and
+  arm64.
+- **`make scrape` was silently missing the FRED scraper** — the target predated
+  it by two weeks. Fixed, with a test that now enforces coverage.
+
+**Still open — 2.1 fetch migration (~half a day).** `aeco_scraper.py` and
+`fear_greed_scraper.py` still carry their own retry-with-backoff loops around
+`requests.get`; `common.http_get` already exists and the other two scrapers use
+it. Low risk, and worth doing next time those files are touched.
+
+**Not yet verified — needs a deploy.** Docker is not available locally, so the
+image has never been built. Unverified: the `apt-get`/`curl` download layer, the
+checksum gate, and `supercronic -test` running as the non-root `scraper` user.
+The two supercronic flags used (`-passthrough-logs`, `-test`) were confirmed
+present in the pinned binary. After deploy, check `docker compose ps` shows
+`scraper-cron` as healthy and the log shows the startup pass followed by
+supercronic taking over.
+
+### Original plan (for reference)
 
 ### 2.1 `scraper/common.py`
 
@@ -426,7 +463,7 @@ decision:
 | :--- | :--- | :--- |
 | 0 — Groundwork ✅ | done | everything |
 | 1 — Observability & alerting ✅ | done | knowing anything is broken |
-| 2 — Shared lib + scheduler | ~1d remaining | (partly built with Phase 1) |
+| 2 — Shared lib + scheduler 🟡 | ~0.5d remaining | scheduler done; 2.1 fetch migration open |
 | 3 — Proxy hardening | 2d | System Health dashboard |
 | 4 — LNG resilience ✅ | done | — |
 | 5 — Tests | 1–2d | CI gating in Phase 6 |

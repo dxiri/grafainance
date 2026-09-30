@@ -46,11 +46,12 @@ logs-grafana: ## Tail Grafana logs
 logs-proxy: ## Tail api-proxy logs
 	$(COMPOSE) logs -f --tail=100 api-proxy
 
-scrape: ## Run all scrapers once, now (SCRAPER=fear_greed|aeco|lng for just one)
+scrape: ## Run all scrapers once now (SCRAPER=fear_greed|fred_series|aeco|lng_price for one)
 ifdef SCRAPER
 	docker exec $(SCRAPER_C) python $(SCRAPER)_scraper.py
 else
 	docker exec $(SCRAPER_C) python fear_greed_scraper.py
+	docker exec $(SCRAPER_C) python fred_series_scraper.py
 	docker exec $(SCRAPER_C) python aeco_scraper.py
 	docker exec $(SCRAPER_C) python lng_price_scraper.py
 endif

@@ -58,6 +58,16 @@ HEARTBEAT_MEASUREMENT = "scraper_run"
 
 LOG_FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 
+# Every source expected to run on the schedule in scraper/crontab. The
+# container healthcheck reads this, and tests/test_scheduler.py asserts it
+# matches both the crontab and the source names the scrapers actually pass to
+# run(), so the three cannot drift.
+SCHEDULED_SOURCES = ("fear_greed", "fred_series", "aeco", "lng")
+
+# Each run touches a marker file here. This is what the container healthcheck
+# inspects — see healthcheck.py for why it does not query InfluxDB instead.
+STATE_DIR = os.environ.get("SCRAPER_STATE_DIR", "/app/state")
+
 
 # --- Failure classification ------------------------------------------------
 
@@ -95,6 +105,26 @@ def get_logger(name: str) -> logging.Logger:
 
 
 # --- Retention -------------------------------------------------------------
+
+
+def marker_path(source: str) -> str:
+    """Path of the marker file recording when `source` last ran."""
+    return os.path.join(STATE_DIR, f"{source}.last")
+
+
+def _write_marker(source: str, logger: logging.Logger) -> None:
+    """Record that this source ran, successfully or not.
+
+    Never raises. Written for failures too: it answers "is the scheduler still
+    firing this job", which is a different question from "did the job succeed"
+    (that is the heartbeat's `status` tag).
+    """
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with open(marker_path(source), "w") as handle:
+            handle.write(datetime.now(timezone.utc).isoformat())
+    except OSError as exc:
+        logger.warning("Could not update run marker for %s: %s", source, exc)
 
 
 def retention_cutoff() -> datetime:
@@ -250,6 +280,7 @@ def run(source: str, scrape: Callable[[], int]) -> None:
 
     duration = time.monotonic() - started_monotonic
     _write_heartbeat(source, status, started_at, duration, points_written, logger)
+    _write_marker(source, logger)
 
     if status == "ok":
         logger.info(

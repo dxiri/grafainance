@@ -141,23 +141,12 @@ services:
       dockerfile: Dockerfile
     container_name: grafainance-scraper-cron
     restart: unless-stopped
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - |
-        echo "Starting scraper scheduler..."
-        echo "Running every 4 hours at minute 0"
-        while true; do
-          echo "[$(date)] Running Fear & Greed scraper..."
-          python fear_greed_scraper.py
-          echo "[$(date)] Running AECO price scraper..."
-          python aeco_scraper.py
-          echo "[$(date)] Running LNG price scraper (JKM + TTF)..."
-          python lng_price_scraper.py
-          echo "[$(date)] Running FRED series scraper..."
-          python fred_series_scraper.py
-          echo "[$(date)] All scrapers complete. Sleeping for 4 hours..."
-          sleep 14400
-        done
+    # Scheduling lives in scraper/crontab, run by supercronic (see
+    # scraper/Dockerfile). The previous inline `while true; sleep 14400` loop
+    # drifted by however long the scrapers took, reset its phase on every
+    # restart, ran all four back-to-back with no jitter, and ignored every exit
+    # code — so a permanently failing scraper was indistinguishable from a
+    # healthy one.
     environment:
       - INFLUX_URL=http://influxdb:8086
       - INFLUX_TOKEN=${INFLUXDB_TOKEN:?INFLUXDB_TOKEN is required}
@@ -165,6 +154,18 @@ services:
       - INFLUX_BUCKET=${INFLUXDB_BUCKET:-market_sentiment}
       # FRED series are pulled through the proxy so the API key stays server-side
       - PROXY_URL=http://api-proxy:8080
+      # Run one pass immediately on boot, then follow the crontab. Without this
+      # a deploy would leave data stale until the next scheduled slot, up to 4h.
+      - RUN_ON_START=${RUN_ON_START:-true}
+    healthcheck:
+      # Checks the run markers each scraper touches, so a stalled or unscheduled
+      # job shows up in `docker ps`. Deliberately does not query InfluxDB — see
+      # scraper/healthcheck.py.
+      test: ["CMD", "python", "/app/healthcheck.py"]
+      interval: 15m
+      timeout: 10s
+      retries: 2
+      start_period: 5m
     depends_on:
       influxdb:
         condition: service_healthy

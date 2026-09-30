@@ -1,0 +1,20 @@
+# Grafainance scraper schedule, executed by supercronic.
+#
+# Times are UTC — the container sets no TZ.
+#
+# The minute offsets are deliberate and are what replaced the old sleep-loop's
+# complete lack of jitter. Staggering keeps four scrapers off the same InfluxDB
+# write instant, spreads load across the api-proxy, and means one slow upstream
+# cannot delay the next scraper the way sequential execution did.
+#
+# Each job exits non-zero on failure and records a scraper_run heartbeat either
+# way, so failures surface as Grafana alerts rather than scrolling past in the
+# container log.
+#
+# tests/test_scheduler.py asserts this file stays in sync with the scrapers.
+#
+# min  hour  dom  mon  dow   command
+7      */4   *    *    *     python /app/fear_greed_scraper.py
+13     */4   *    *    *     python /app/fred_series_scraper.py
+23     */4   *    *    *     python /app/aeco_scraper.py
+41     */4   *    *    *     python /app/lng_price_scraper.py
