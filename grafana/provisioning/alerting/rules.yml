@@ -518,3 +518,144 @@ groups:
                 - evaluator:
                     type: lt
                     params: [0]
+
+  # =========================================================================
+  # Bond yield thresholds
+  #
+  # ---------------------------- CONFIGURATION ------------------------------
+  # To change the level being watched, edit the two `params` values below:
+  #
+  #     gf-yield-threshold-breached     params: [6.75]   <- the threshold
+  #     gf-yield-threshold-approaching  params: [6.5]    <- threshold minus 0.25
+  #
+  # Keep them 0.25 apart (one central-bank step). tests/test_alerting.py
+  # enforces that relationship and checks the numbers quoted in the summary
+  # text still match, so the three places cannot silently drift.
+  #
+  # To change WHICH yields are watched, edit YIELD_SERIES in
+  # scraper/fred_series_scraper.py. The same test fails if the `contains(...)`
+  # set below does not match it exactly.
+  #
+  # Grafana does not interpolate environment variables inside a rule's
+  # `data.model`, so these cannot come from .env. After editing, apply with
+  # `make up` (the provisioning files are baked into the Grafana image, so a
+  # plain restart is not enough).
+  #
+  # Both rules fire on a genuine breach — the thresholds are nested, not
+  # exclusive. That is deliberate: it leaves no gap at exactly 6.75, and the
+  # critical alert is the actionable one.
+  # -------------------------------------------------------------------------
+  - orgId: 1
+    name: yield-thresholds
+    folder: Grafainance Alerts
+    interval: 5m
+    rules:
+      - uid: gf-yield-threshold-breached
+        title: Bond yield at or above 6.75%
+        condition: C
+        for: 15m
+        dashboardUid: macro-yields
+        panelId: 1
+        labels:
+          severity: critical
+          component: market
+        annotations:
+          summary: A monitored sovereign bond yield has reached the 6.75% threshold. The firing instance is labelled with its series_id.
+          runbook: See the Macro & Yield Curves dashboard. Costa Rica (CRIIRLTLT01STM) normally sits closest to this level.
+        noDataState: OK
+        execErrState: Alerting
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 31536000
+              to: 0
+            datasourceUid: influxdb
+            model:
+              refId: A
+              datasource:
+                type: influxdb
+                uid: influxdb
+              intervalMs: 60000
+              maxDataPoints: 43200
+              query: |
+                from(bucket: "market_sentiment")
+                  |> range(start: -365d)
+                  |> filter(fn: (r) => r["_measurement"] == "fred_series" and r["_field"] == "value")
+                  |> filter(fn: (r) => contains(value: r["series_id"], set: ["DGS2", "DGS10", "DGS30", "CRIIRLTLT01STM", "IRLTLT01DEM156N", "IRLTLT01JPM156N"]))
+                  |> group(columns: ["series_id"])
+                  |> last()
+                  |> keep(columns: ["_time", "_value", "series_id"])
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [6.75]
+
+      - uid: gf-yield-threshold-approaching
+        title: Bond yield approaching 6.75%
+        condition: C
+        for: 15m
+        dashboardUid: macro-yields
+        panelId: 1
+        labels:
+          severity: warning
+          component: market
+        annotations:
+          summary: A monitored sovereign bond yield has risen above 6.5% and is approaching the 6.75% threshold.
+          runbook: Early warning only. See the Macro & Yield Curves dashboard for which series_id is moving.
+        noDataState: OK
+        execErrState: Alerting
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 31536000
+              to: 0
+            datasourceUid: influxdb
+            model:
+              refId: A
+              datasource:
+                type: influxdb
+                uid: influxdb
+              intervalMs: 60000
+              maxDataPoints: 43200
+              query: |
+                from(bucket: "market_sentiment")
+                  |> range(start: -365d)
+                  |> filter(fn: (r) => r["_measurement"] == "fred_series" and r["_field"] == "value")
+                  |> filter(fn: (r) => contains(value: r["series_id"], set: ["DGS2", "DGS10", "DGS30", "CRIIRLTLT01STM", "IRLTLT01DEM156N", "IRLTLT01JPM156N"]))
+                  |> group(columns: ["series_id"])
+                  |> last()
+                  |> keep(columns: ["_time", "_value", "series_id"])
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [6.5]

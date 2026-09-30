@@ -193,6 +193,29 @@ config and leave you with no alerts at all.
 | AECO / JKM / TTF price is stale | No new observation in 96h | warning |
 | VIX above 30 | Latest VIXCLS close > 30 | warning |
 | Yield curve inverted | Latest 10Y-2Y spread < 0 | warning |
+| Bond yield at or above 6.75% | Any monitored sovereign yield > 6.75% | critical |
+| Bond yield approaching 6.75% | Any monitored sovereign yield > 6.5% | warning |
+
+### Bond yield thresholds
+
+Six sovereign yields are watched: the US 2Y, 10Y and 30Y Treasury constant
+maturities, plus the Costa Rica, Germany and Japan 10Y government bonds. Each
+breaching series raises its own alert instance, labelled with its `series_id`,
+so you can tell which curve moved.
+
+The two thresholds are nested rather than exclusive — a genuine breach fires
+both the warning and the critical. That is deliberate: it leaves no gap at
+exactly 6.75%, and the critical is the actionable one.
+
+To change the level, edit the two `params` values in the `yield-thresholds`
+group of `grafana/provisioning/alerting/rules.yml`, keeping them 0.25 apart.
+To change which yields are watched, edit `YIELD_SERIES` in
+`scraper/fred_series_scraper.py`. Both are covered by `tests/test_alerting.py`,
+which fails if the threshold, the Flux filter, the notification text, and the
+scraper's series list drift out of sync.
+
+Apply either change with `make up` — provisioning files are baked into the
+Grafana image, so a plain restart will not pick them up.
 
 Two different kinds of staleness are tracked deliberately. *Heartbeat* age
 answers "is the scraper still running", and is unaffected by weekends because

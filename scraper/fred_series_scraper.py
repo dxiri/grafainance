@@ -41,7 +41,25 @@ logger = common.get_logger("fred_series")
 
 PROXY_URL = os.environ.get("PROXY_URL", "http://api-proxy:8080").rstrip("/")
 
-SERIES = ("VIXCLS", "T10Y2Y", "DGS10", "DGS2", "DGS30", "GDPNOW")
+# Nominal yield LEVELS, in percent. The yield-threshold alert rules in
+# grafana/provisioning/alerting/rules.yml monitor exactly this set, and
+# tests/test_alerting.py fails if the two lists drift apart — so adding a yield
+# here is all it takes to bring it under the threshold alert.
+YIELD_SERIES = (
+    "DGS2",             # US Treasury 2Y constant maturity  (daily)
+    "DGS10",            # US Treasury 10Y constant maturity (daily)
+    "DGS30",            # US Treasury 30Y constant maturity (daily)
+    "CRIIRLTLT01STM",   # Costa Rica 10Y government bond    (monthly, OECD)
+    "IRLTLT01DEM156N",  # Germany 10Y government bond       (monthly, OECD)
+    "IRLTLT01JPM156N",  # Japan 10Y government bond         (monthly, OECD)
+)
+
+# Everything else we mirror. Deliberately NOT yields: T10Y2Y is a spread and
+# goes negative, VIXCLS is an index, GDPNOW is a percentage growth forecast.
+# Feeding any of them to a "yield above 6.75%" rule would be meaningless.
+OTHER_SERIES = ("T10Y2Y", "VIXCLS", "GDPNOW")
+
+SERIES = YIELD_SERIES + OTHER_SERIES
 
 HEADERS = {"Accept": "application/json"}
 

@@ -137,6 +137,103 @@ def test_every_severity_has_a_route(policies):
     assert {"critical", "warning"} <= routed
 
 
+# --- Bond yield threshold rules --------------------------------------------
+#
+# The watched level and the watched series each appear in more than one place
+# (Flux filter, threshold evaluator, summary text, and the scraper's
+# YIELD_SERIES). Grafana cannot interpolate env vars into a rule's data.model,
+# so these tests are what keeps the copies honest.
+
+YIELD_RULES = {
+    "gf-yield-threshold-breached": "critical",
+    "gf-yield-threshold-approaching": "warning",
+}
+APPROACH_MARGIN = 0.25
+
+
+def rule_by_uid(all_rules, uid):
+    match = next((r for r in all_rules if r["uid"] == uid), None)
+    assert match is not None, f"missing alert rule {uid!r}"
+    return match
+
+
+def threshold_of(rule):
+    condition = next(n for n in rule["data"] if n["refId"] == rule["condition"])
+    params = condition["model"]["conditions"][0]["evaluator"]["params"]
+    return float(params[0])
+
+
+def flux_series_set(rule):
+    query = next(n["model"]["query"] for n in rule["data"] if n["model"].get("query"))
+    match = re.search(r"set:\s*\[([^\]]*)\]", query)
+    assert match, f"{rule['uid']}: no contains(set: [...]) found in Flux query"
+    return tuple(re.findall(r'"([^"]+)"', match.group(1)))
+
+
+def test_yield_rules_exist_with_expected_severities(all_rules):
+    for uid, severity in YIELD_RULES.items():
+        assert rule_by_uid(all_rules, uid)["labels"]["severity"] == severity
+
+
+def test_approaching_threshold_sits_one_step_below_the_breach(all_rules):
+    breach = threshold_of(rule_by_uid(all_rules, "gf-yield-threshold-breached"))
+    approaching = threshold_of(rule_by_uid(all_rules, "gf-yield-threshold-approaching"))
+    assert approaching < breach, "the warning must trigger before the critical"
+    assert breach - approaching == pytest.approx(APPROACH_MARGIN)
+
+
+def test_yield_rules_watch_exactly_the_scrapers_yield_series(all_rules):
+    """Adding a yield to the scraper must also bring it under the alert."""
+    import fred_series_scraper
+
+    expected = set(fred_series_scraper.YIELD_SERIES)
+    for uid in YIELD_RULES:
+        actual = set(flux_series_set(rule_by_uid(all_rules, uid)))
+        assert actual == expected, (
+            f"{uid}: Flux set {sorted(actual)} != YIELD_SERIES {sorted(expected)}"
+        )
+
+
+def test_yield_rules_exclude_series_that_are_not_yield_levels(all_rules):
+    """T10Y2Y is a spread that goes negative, VIXCLS an index, GDPNOW a growth
+    forecast. None is comparable to a 6.75% yield threshold."""
+    import fred_series_scraper
+
+    for uid in YIELD_RULES:
+        watched = set(flux_series_set(rule_by_uid(all_rules, uid)))
+        assert watched.isdisjoint(set(fred_series_scraper.OTHER_SERIES))
+
+
+def test_yield_summary_text_quotes_the_configured_thresholds(all_rules):
+    """A stale number in the notification text is a real operational hazard."""
+    breach = threshold_of(rule_by_uid(all_rules, "gf-yield-threshold-breached"))
+    approaching = threshold_of(rule_by_uid(all_rules, "gf-yield-threshold-approaching"))
+
+    breach_rule = rule_by_uid(all_rules, "gf-yield-threshold-breached")
+    assert f"{breach}%" in breach_rule["annotations"]["summary"]
+    assert f"{breach}%" in breach_rule["title"]
+
+    approach_rule = rule_by_uid(all_rules, "gf-yield-threshold-approaching")
+    summary = approach_rule["annotations"]["summary"]
+    assert f"{approaching}%" in summary and f"{breach}%" in summary
+
+
+def test_yield_rules_link_to_a_real_panel_on_the_macro_dashboard(all_rules, repo_root):
+    import json
+
+    dash = json.loads(
+        (repo_root / "grafana/provisioning/dashboards/macro-yields.json").read_text()
+    )
+    panel_ids = {p.get("id") for p in dash["panels"]}
+
+    for uid in YIELD_RULES:
+        rule = rule_by_uid(all_rules, uid)
+        assert rule["dashboardUid"] == dash["uid"]
+        assert rule["panelId"] in panel_ids, (
+            f"{uid}: panelId {rule['panelId']} not in {sorted(i for i in panel_ids if i)}"
+        )
+
+
 def test_critical_alerts_repeat_more_often_than_warnings(policies):
     root = policies["policies"][0]
     intervals = {
