@@ -84,7 +84,7 @@ services:
   # InfluxDB Time-Series Database
   # ===================
   influxdb:
-    image: influxdb:2.7
+    image: influxdb:2.10.3
     container_name: grafainance-influxdb
     restart: unless-stopped
     # No external port — only accessible from internal Docker network
