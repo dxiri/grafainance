@@ -12,6 +12,7 @@ A centralized, real-time financial monitoring suite built with Grafana, providin
 - **Market Overview Dashboard**: Fear & Greed Index, VIX, and major market indexes
 - **Forex & Crypto Monitor**: Real-time candlestick charts for currency pairs and cryptocurrencies
 - **Macro & Yield Curves**: US, German, and Japanese government bond yields with spread analysis
+- **Inflation tracking**: Truflation real-time CPI indexes (US headline, core, trimmed-mean, UK, and a divergence vs. official CPI)
 - **Zero-cost data sources**: Free tier APIs from Twelve Data and FRED
 - **Automated sentiment tracking**: Fear & Greed Index scraper with InfluxDB storage
 - **AECO natural gas prices**: Automated scraper from Gas Alberta's market data
@@ -167,6 +168,29 @@ Bond market analysis and recession indicators.
 | US Treasury Curve (2Y, 10Y, 30Y) | FRED | Daily |
 | Global 10Y Benchmark (US, DE, JP) | FRED | Daily |
 | 10Y-2Y Spread (Recession Indicator) | FRED | Daily |
+| Truflation US headline / core / trimmed-mean inflation | FRED | Daily |
+| Truflation UK headline inflation | FRED | Daily |
+| Truflation vs. official US CPI (divergence) | FRED | Daily |
+
+#### Inflation — Truflation real-time indexes
+
+A daily, independent read on price pressure through Truflation's indexes (FRED
+release 34), year-over-year percent change, not seasonally adjusted.
+
+| Series | FRED ID | Good for |
+|--------|---------|----------|
+| US headline CPI | `TRUCPIUS` | What households actually feel — moves with energy, food and rent. The number wages and politics react to. |
+| US core CPI | `TRUCPICUS` | Headline without food and energy — the trend the Fed watches when setting rates. |
+| US trimmed-mean CPI | `TRUCPITRIMUS` | Drops the largest monthly price swings. Cross-check on core: when both agree, inflation is broad. |
+| Divergence vs. official CPI | `TRUBLSDIV` | Truflation minus the official BLS print, in percentage points. Positive = Truflation sees inflation hotter than official data. |
+| UK headline CPI | `TRUCPIUK` | Same-day read on UK price pressure, ahead of the ONS monthly release. |
+
+> A single day is noise. Read the direction over weeks, not the last point.
+
+The five series are mirrored into InfluxDB by the FRED scraper (alongside the
+yields) and appear in the **Data Freshness** panel. They are deliberately in
+`INFLATION_SERIES`, not `YIELD_SERIES`, so a 3% inflation print never trips
+the 6.75% bond-yield alert.
 
 ## Alerting
 

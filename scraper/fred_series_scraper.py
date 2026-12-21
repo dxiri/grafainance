@@ -54,10 +54,23 @@ YIELD_SERIES = (
     "IRLTLT01JPM156N",  # Japan 10Y government bond         (monthly, OECD)
 )
 
+# Truflation real-time inflation indexes: daily, year-over-year percent change
+# (TRUBLSDIV is a difference in percentage points). Mirrored through the same
+# path as the yields: the dashboard reads FRED live via the Infinity datasource,
+# InfluxDB keeps a local last-known-good copy.
+INFLATION_SERIES = (
+    "TRUCPIUS",       # US CPI headline inflation        (daily, YoY %)
+    "TRUCPICUS",      # US CPI core inflation            (daily, YoY %)
+    "TRUCPITRIMUS",   # US CPI trimmed-mean inflation    (daily, YoY %)
+    "TRUBLSDIV",      # Truflation minus official US CPI (daily, pp)
+    "TRUCPIUK",       # UK CPI headline inflation        (daily, YoY %)
+)
+
 # Everything else we mirror. Deliberately NOT yields: T10Y2Y is a spread and
-# goes negative, VIXCLS is an index, GDPNOW is a percentage growth forecast.
+# goes negative, VIXCLS is an index, GDPNOW is a percentage growth forecast,
+# and the inflation indexes are rates of change rather than yield levels.
 # Feeding any of them to a "yield above 6.75%" rule would be meaningless.
-OTHER_SERIES = ("T10Y2Y", "VIXCLS", "GDPNOW")
+OTHER_SERIES = ("T10Y2Y", "VIXCLS", "GDPNOW") + INFLATION_SERIES
 
 SERIES = YIELD_SERIES + OTHER_SERIES
 
